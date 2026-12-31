@@ -187,12 +187,14 @@ public class FileTransferContext: ObservableObject, Identifiable, Equatable {
         }
 
         debugPrint("sftp session for \(machine.name) is now connected")
+        let home = machine.startsInHomeFolder ? RemoteHomeDirectory.resolve(on: shell) : nil
         // don't tag progress because we will tag it at loadCurrentFileList
         onMainThread {
+            if let home { self.currentDir = home }
             self.connected = true
             self.connectionPhase = .connected
+            self.loadCurrentFileList()
         }
-        loadCurrentFileList()
     }
 
     public func processShutdown() {

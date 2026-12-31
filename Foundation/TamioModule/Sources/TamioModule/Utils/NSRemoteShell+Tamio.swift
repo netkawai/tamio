@@ -8,6 +8,48 @@
 import Foundation
 import NSRemoteShell
 
+/// Finds the signed-in user's home folder on the remote side: `%USERPROFILE%`
+/// on Windows OpenSSH, `$HOME` on POSIX. Windows paths become the SFTP form
+/// Windows OpenSSH expects, `/C:/Users/name`.
+public enum RemoteHomeDirectory {
+    public static func isWindows(_ shell: NSRemoteShell) -> Bool {
+        (shell.remoteBanner ?? "").localizedCaseInsensitiveContains("windows")
+    }
+
+    public static func resolve(on shell: NSRemoteShell) -> String? {
+        let windows = isWindows(shell)
+        let command = windows ? "cmd /c echo %USERPROFILE%" : "printf '%s' \"$HOME\""
+        var output = ""
+        let lock = NSLock()
+        shell.beginExecute(
+            withCommand: command,
+            withTimeout: NSNumber(value: 10),
+            withOnCreate: {},
+            withOutput: { chunk in
+                lock.lock()
+                output += chunk
+                lock.unlock()
+            },
+            withContinuationHandler: nil
+        )
+        lock.lock()
+        defer { lock.unlock() }
+        return path(from: output, windows: windows)
+    }
+
+    static func path(from output: String, windows: Bool) -> String? {
+        let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if windows {
+            var path = trimmed.replacingOccurrences(of: "\\", with: "/")
+            while path.hasPrefix("/") { path.removeFirst() }
+            guard path.count >= 2, path.dropFirst().first == ":" else { return nil }
+            return "/" + path
+        }
+        return trimmed.hasPrefix("/") ? trimmed : nil
+    }
+}
+
 public extension NSRemoteShell {
     /// Returns a shell preconfigured with the machine's address and port.
     /// An unparsable port keeps the historical 0 value, which simply fails

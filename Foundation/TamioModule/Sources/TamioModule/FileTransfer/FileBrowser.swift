@@ -258,27 +258,11 @@ public final class RemoteBrowser: FileBrowser {
     /// names another start folder.
     override func startingPath() async -> String? {
         guard server.startsInHomeFolder else { return nil }
-        let result = await onShell { shell -> String in
-            var output = ""
-            let lock = NSLock()
-            shell.beginExecute(
-                withCommand: "printf '%s' \"$HOME\"",
-                withTimeout: NSNumber(value: 10),
-                withOnCreate: {},
-                withOutput: { chunk in
-                    lock.lock()
-                    output += chunk
-                    lock.unlock()
-                },
-                withContinuationHandler: nil
-            )
-            lock.lock()
-            defer { lock.unlock() }
-            return output
+        let result = await onShell { shell -> String? in
+            RemoteHomeDirectory.resolve(on: shell)
         }
-        guard case let .success(output) = result else { return nil }
-        let home = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        return home.hasPrefix("/") ? home : nil
+        guard case let .success(home) = result else { return nil }
+        return home
     }
 
     override public var title: String { server.name }
