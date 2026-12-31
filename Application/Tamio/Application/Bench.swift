@@ -515,7 +515,7 @@
                 NSLog("DEBUG files: page connected=%@ hint=%@", context.connected ? "yes" : "no", context.currentHint)
             }
             if let remote = env["TAMIO_DEBUG_DOWNLOAD"], !remote.isEmpty {
-                let destination = env["TAMIO_DEBUG_DOWNLOAD_TO"] ?? FileManager.default.temporaryDirectory.appendingPathComponent("tamio-debug-download").path
+                let destination = env["TAMIO_DEBUG_DOWNLOAD_TO"] ?? NSHomeDirectory()
                 try? FileManager.default.createDirectory(atPath: destination, withIntermediateDirectories: true)
                 let job = TransferJob(direction: .download, sources: [remote], from: machine, to: nil, destination: destination, collision: .replace)
                 NSLog("DEBUG files: download %@ -> %@", remote, destination)
