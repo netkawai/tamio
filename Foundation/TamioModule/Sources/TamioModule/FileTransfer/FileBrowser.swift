@@ -312,7 +312,10 @@ public final class RemoteBrowser: FileBrowser {
                 if !shell.isConnectedFileTransfer {
                     shell.requestConnectFileTransferAndWait()
                     guard shell.isConnectedFileTransfer else {
-                        return continuation.resume(returning: .failure(FileBrowserError(String(localized: "\(machine.name) does not offer SFTP. Enable its sftp subsystem in sshd_config."))))
+                        let reason = shell.getLastError() ?? shell.getLastFileTransferError()
+                        let message = reason.map { String(localized: "Could not start SFTP on \(machine.name): \($0)") }
+                            ?? String(localized: "\(machine.name) does not offer SFTP. Enable its sftp subsystem in sshd_config.")
+                        return continuation.resume(returning: .failure(FileBrowserError(message)))
                     }
                 }
                 continuation.resume(returning: .success(work(shell)))

@@ -1589,7 +1589,8 @@ static NSData *NSRAgentKeyBlob(NSString *publicKey) {
     LIBSSH2_SESSION *session = self.associatedSession;
     LIBSSH2_SFTP *sftp = NULL;
     
-    NSDate *date = [[NSDate alloc] initWithTimeIntervalSinceNow:[self.operationTimeout intValue]];
+    NSTimeInterval timeout = MAX([self.operationTimeout doubleValue], SFTP_INIT_MIN_TIMEOUT);
+    NSDate *date = [[NSDate alloc] initWithTimeIntervalSinceNow:timeout];
     while (true) {
         if ([date timeIntervalSinceNow] < 0) {
             libssh2_session_set_last_error(self.associatedSession, LIBSSH2_ERROR_TIMEOUT, NULL);
@@ -1610,8 +1611,15 @@ static NSData *NSRAgentKeyBlob(NSString *publicKey) {
     }
     [self unsafeReadLastError];
     if (!sftp) {
+        NSString *reason;
+        @synchronized (self) {
+            if (self.lastError.length == 0) {
+                self.lastError = @"Timed out waiting for the server's SFTP subsystem.";
+            }
+            reason = self.lastError;
+        }
+        [self unsafeFileTransferSetErrorForFile:@"null" pathIsRemote:YES failureReason:reason];
         if (withComplete) withComplete();
-        [self unsafeFileTransferSetErrorForFile:@"null" pathIsRemote:YES failureReason:@"libssh2_sftp_init was not able to receive session"];
         return;
     }
     

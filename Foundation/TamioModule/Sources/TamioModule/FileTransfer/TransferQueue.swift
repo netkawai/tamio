@@ -208,7 +208,10 @@ public final class TransferJob: ObservableObject, Identifiable {
                     }
                     shell.requestConnectFileTransferAndWait()
                     guard shell.isConnectedFileTransfer else {
-                        return (nil, String(localized: "\(machine.name) does not offer SFTP."))
+                        let reason = shell.getLastError() ?? shell.getLastFileTransferError()
+                        let message = reason.map { String(localized: "Could not start SFTP on \(machine.name): \($0)") }
+                            ?? String(localized: "\(machine.name) does not offer SFTP.")
+                        return (nil, message)
                     }
                     return (shell, nil)
                 }

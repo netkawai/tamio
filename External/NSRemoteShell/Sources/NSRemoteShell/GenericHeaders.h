@@ -74,6 +74,14 @@
  DONT USE IN RUNNING SESSION/CHANNEL
  */
 #define DISPATCH_SEMAPHORE_MAX_WAIT 30
+
+/*
+ SFTP subsystem startup can be slower than a plain connect, notably on
+ Windows OpenSSH where sftp-server.exe may be cold-started and scanned first.
+ Give it at least this many seconds so a short connection timeout does not
+ turn a slow startup into "this server does not offer SFTP".
+ */
+#define SFTP_INIT_MIN_TIMEOUT 20
 #define MakeDispatchSemaphoreWaitWithTimeout(SEM) do { \
 dispatch_time_t timeout = dispatch_time(DISPATCH_TIME_NOW, DISPATCH_SEMAPHORE_MAX_WAIT * NSEC_PER_SEC); \
 if (dispatch_semaphore_wait((SEM), timeout)) { \

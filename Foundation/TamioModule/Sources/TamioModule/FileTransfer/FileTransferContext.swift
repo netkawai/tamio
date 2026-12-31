@@ -179,7 +179,9 @@ public class FileTransferContext: ObservableObject, Identifiable, Equatable {
 
         shell.requestConnectFileTransferAndWait()
         guard shell.isConnectedFileTransfer else {
-            putInformation(String(localized: "Failed to setup file transfer protocol"))
+            let reason = shell.getLastError() ?? shell.getLastFileTransferError()
+            putInformation(reason.map { String(localized: "Failed to setup file transfer protocol: \($0)") }
+                ?? String(localized: "Failed to setup file transfer protocol"))
             onMainThread { self.processShutdown() }
             return
         }
