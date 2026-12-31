@@ -442,6 +442,10 @@ private final class FileBrowserPaneController: NSViewController, NSTableViewData
         tableView.delegate = self
         tableView.target = self
         tableView.doubleAction = #selector(tableDoubleClicked)
+        tableView.onRenameRow = { [weak self] row in
+            guard let self, let item = self.entry(atRow: row) else { return }
+            self.rename(item)
+        }
         tableView.registerForDraggedTypes([FileDragPayload.pasteboardType, .fileURL])
         tableView.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
         tableView.setDraggingSourceOperationMask(.copy, forLocal: false)
@@ -683,6 +687,12 @@ private final class FileBrowserPaneController: NSViewController, NSTableViewData
             menu.addItem(RXMenuItem(title: String(localized: "Upload Files…")) { [weak self] in self?.uploadFromPanel() })
         }
         let sel = selectedEntries
+        if sel.count == 1 {
+            menu.addItem(RXMenuItem(title: String(localized: "Rename…")) { [weak self] in
+                guard let self, let item = self.selectedEntries.first else { return }
+                self.rename(item)
+            })
+        }
         if !sel.isEmpty, let target = peer?.browser {
             menu.addItem(RXMenuItem(title: String(localized: "Copy \(sel.count) to \(target.title)")) { [weak self] in
                 self?.copyEntries(sel, to: target, folder: target.path)
@@ -784,6 +794,16 @@ private final class FileBrowserPaneController: NSViewController, NSTableViewData
             completion(trimmed)
         }
     }
+
+    private func rename(_ item: FileEntry) {
+        guard let browser else { return }
+        ask(String(localized: "Rename"), value: item.name) { [weak self] name in
+            guard let self, name != item.name else { return }
+            Task { self.report(await browser.rename(item, to: name)) }
+        }
+    }
+
+
 
     private func uploadFromPanel() {
         guard let browser, let machine = browser.machine else { return }
@@ -1080,9 +1100,7 @@ extension FileBrowserPaneController: NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(RXMenuItem(title: String(localized: "Rename…")) { [weak self] in
-            self?.ask(String(localized: "Rename"), value: item.name) { name in
-                Task { self?.report(await browser.rename(item, to: name)) }
-            }
+            self?.rename(item)
         })
         menu.addItem(RXMenuItem(title: String(localized: "Copy Path")) { Dialogs.sendPasteboard(str: item.path) })
         menu.addItem(.separator())
@@ -1103,6 +1121,7 @@ extension FileBrowserPaneController: NSMenuDelegate {
 
 private final class FilePaneTableView: NSTableView {
     var onPasteFiles: (([URL]) -> Void)?
+    var onRenameRow: ((Int) -> Void)?
 
     /// The row Space/Insert act on when the selection is empty.
     private var lastFocusedRow = -1
@@ -1159,6 +1178,11 @@ private final class FilePaneTableView: NSTableView {
             toggleRow(row)
             let next = min(row + 1, numberOfRows - 1)
             if next >= 0 { lastFocusedRow = next }
+            return
+        }
+        if flags.isEmpty, event.keyCode == 120 { // F2: rename the focused file
+            let row = selectedRow >= 0 ? selectedRow : lastFocusedRow
+            onRenameRow?(row)
             return
         }
         if flags == [.command], event.charactersIgnoringModifiers?.lowercased() == "a" {
