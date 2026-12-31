@@ -498,6 +498,13 @@
                 }
                 NSLog("DEBUG files: page connected=%@ hint=%@", context.connected ? "yes" : "no", context.currentHint)
             }
+            if let filter = env["TAMIO_DEBUG_FILTER"] {
+                NotificationCenter.default.post(name: .benchFiles, object: nil, userInfo: ["filter": filter])
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            if let select = env["TAMIO_DEBUG_SELECT"], let index = Int(select) {
+                NotificationCenter.default.post(name: .benchFiles, object: nil, userInfo: ["select": index])
+            }
             if let remote = env["TAMIO_DEBUG_OPEN_REMOTE"], !remote.isEmpty {
                 NSLog("DEBUG files: open remote %@", remote)
                 NotificationCenter.default.post(name: .benchFiles, object: nil, userInfo: ["openRemote": remote])

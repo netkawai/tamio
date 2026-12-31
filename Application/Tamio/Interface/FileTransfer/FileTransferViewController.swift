@@ -197,6 +197,7 @@ private final class FileBrowserPaneController: NSViewController, NSTableViewData
 
     private var browserCancellables = Set<AnyCancellable>()
     private var globalCancellables = Set<AnyCancellable>()
+    nonisolated(unsafe) private var backgroundClickMonitor: Any?
     /// Remote paths whose temporary download is already in flight, so a
     /// double-click twice does not queue two copies or open twice.
     private var openingRemotePaths = Set<String>()
@@ -229,6 +230,10 @@ private final class FileBrowserPaneController: NSViewController, NSTableViewData
 
     @available(*, unavailable)
     required init?(coder _: NSCoder) { fatalError() }
+
+    deinit {
+        if let backgroundClickMonitor { NSEvent.removeMonitor(backgroundClickMonitor) }
+    }
 
     func focusTable() {
         view.window?.makeFirstResponder(tableView)
@@ -287,6 +292,7 @@ private final class FileBrowserPaneController: NSViewController, NSTableViewData
         root.addSubview(topLine)
         root.addSubview(scrollView)
         root.addSubview(problemBanner)
+        installBackgroundSelectionClearing()
 
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: root.topAnchor),
@@ -480,17 +486,27 @@ private final class FileBrowserPaneController: NSViewController, NSTableViewData
         scrollView.autohidesScrollers = true
         scrollView.scrollerStyle = .overlay
         scrollView.borderType = .noBorder
-        // With a short list the table view can end above the clip view's
-        // bottom; catch clicks in that leftover area too.
-        let backgroundClick = NSClickGestureRecognizer(target: self, action: #selector(clearSelectionFromBackgroundClick(_:)))
-        backgroundClick.delaysPrimaryMouseButtonEvents = false
-        backgroundClick.delegate = self
-        scrollView.contentView.addGestureRecognizer(backgroundClick)
     }
 
-    @objc private func clearSelectionFromBackgroundClick(_ gesture: NSClickGestureRecognizer) {
-        let point = gesture.location(in: tableView)
-        guard tableView.row(at: point) < 0 else { return }
+    /// A local mouse monitor sees clicks anywhere in this pane, including the
+    /// scroll view background outside the table view's own frame, where a
+    /// table/gesture handler never receives them.
+    private func installBackgroundSelectionClearing() {
+        backgroundClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
+            self?.handleBackgroundMouseDown(event)
+            return event
+        }
+    }
+
+    private func handleBackgroundMouseDown(_ event: NSEvent) {
+        guard let window = view.window, event.window === window else { return }
+        let point = view.convert(event.locationInWindow, from: nil)
+        if !problemBanner.isHidden, problemBanner.frame.contains(point) { return }
+        let clipPoint = scrollView.contentView.convert(point, from: view)
+        guard scrollView.contentView.bounds.contains(clipPoint) else { return }
+        let tablePoint = tableView.convert(point, from: view)
+        let row = tableView.bounds.contains(tablePoint) ? tableView.row(at: tablePoint) : -2
+        if row >= 0 { return }
         tableView.clearSelectionForRestore()
     }
 
@@ -1068,13 +1084,6 @@ private final class FileBrowserPaneController: NSViewController, NSTableViewData
     }
 }
 
-extension FileBrowserPaneController: NSGestureRecognizerDelegate {
-    func gestureRecognizerShouldBegin(_ gesture: NSGestureRecognizer) -> Bool {
-        let point = gesture.location(in: tableView)
-        return tableView.row(at: point) < 0
-    }
-}
-
 extension FileBrowserPaneController: NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
@@ -1202,6 +1211,10 @@ private final class FilePaneTableView: NSTableView {
         if flags.isEmpty, event.keyCode == 120 { // F2: rename the focused file
             let row = selectedRow >= 0 ? selectedRow : lastFocusedRow
             onRenameRow?(row)
+            return
+        }
+        if flags.isEmpty, event.keyCode == 53 { // Escape: deselect all
+            clearSelectionForRestore()
             return
         }
         if flags == [.command], event.charactersIgnoringModifiers?.lowercased() == "a" {
