@@ -100,12 +100,7 @@ extension ServerTool {
     func show(_ machine: RDMachine.ID) {
         let router = AppRouter.shared
         switch self {
-        case .terminal:
-            if let existing = router.preferredTerminal(of: .server(machine)) {
-                router.route = .terminal(existing.id)
-            } else {
-                router.openTerminal(machine: machine)
-            }
+        case .terminal: break
         case .files: router.openFileTransfer(machine: machine)
         case .monitor: router.openMonitor(machine: machine)
         }
@@ -115,8 +110,8 @@ extension ServerTool {
 extension ServerActionHandlers {
     @MainActor static var mac: ServerActionHandlers {
         ServerActionHandlers(
-            openTerminal: { ServerTool.terminal.show($0) },
-            openTerminalRunning: { AppRouter.shared.openTerminal(machine: $0, initialCommand: $1) },
+            openTerminal: { _ in },
+            openTerminalRunning: { _, _ in },
             openFiles: { ServerTool.files.show($0) },
             openMonitor: { ServerTool.monitor.show($0) },
             edit: { ServerActions.edit($0) },

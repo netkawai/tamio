@@ -10,7 +10,6 @@ import Combine
 import MachineStatusView
 import TamioDesign
 import TamioModule
-import TamioTerminal
 
 @main
 @MainActor
@@ -91,28 +90,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MenubarTool.shared.restore()
         MainWindow.show()
         #if DEBUG
-            if ProcessInfo.processInfo.environment["TAMIO_PREVIEW_TERMINAL"] != nil,
-               let command = SSHCommandReader(command: "ssh demo@203.0.113.10")
-            {
-                AppRouter.shared.openTerminal(command: command)
-                AppRouter.shared.route = .terminal(TerminalManager.shared.sessionContexts.last!.id)
-            }
             if let categories = ProcessInfo.processInfo.environment["TAMIO_PREVIEW_SETTINGS"]?.split(separator: ",").map(String.init) {
                 for (index, category) in categories.enumerated() {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1 + Double(index) * 2) {
-                        if category == "@terminal", let session = TerminalManager.shared.sessionContexts.last {
-                            AppRouter.shared.route = .terminal(session.id)
-                        } else {
-                            AppRouter.shared.openSettings(category)
-                        }
+                        AppRouter.shared.openSettings(category)
                     }
-                }
-            }
-            if let pair = ProcessInfo.processInfo.environment["TAMIO_PREVIEW_EDIT"]?.split(separator: "=", maxSplits: 1).map(String.init), pair.count == 2 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
-                    let old = ConfigBenchmark.value(pair[0])
-                    ConfigBenchmark.edit(pair[0], pair[1])
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 10) { ConfigBenchmark.edit(pair[0], old) }
                 }
             }
             if ProcessInfo.processInfo.environment["TAMIO_PREVIEW_MENUBAR"] != nil {
@@ -147,30 +129,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AgentSocket.shared.stop()
     }
 
-    /// Set once the user agreed to quit, so the quit that follows goes through.
-    @MainActor private var quitConfirmed = false
-
     @MainActor func mayTerminate() -> Bool {
-        if quitConfirmed { return true }
-        guard !TerminalManager.shared.sessionContexts.isEmpty else { return true }
-        if TamioStore.shared.disableConformation {
-            TerminalManager.shared.closeAll()
-            return true
-        }
-        Dialogs.requiresConfirmation(
-            message: String(localized: "Quit Tamio?"),
-            informative: String(localized: "Open terminal sessions will be closed."),
-            confirmTitle: String(localized: "Quit"),
-            destructive: true
-        ) { confirmed in
-            guard confirmed else { return }
-            MainActor.assumeIsolated {
-                self.quitConfirmed = true
-                TerminalManager.shared.closeAll()
-                Mac.terminate()
-            }
-        }
-        return false
+        true
     }
 
     // MARK: - Main Menu Bar (Pure AppKit)
@@ -212,14 +172,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         fileMenu.addItem(RXMenuItem(title: String(localized: "New Server…"), keyEquivalent: "n", modifiers: [.command, .shift]) {
             MainWindow.show()
             AppRouter.shared.presentNewServer = true
-        })
-        fileMenu.addItem(RXMenuItem(title: String(localized: "Open Terminals…"), keyEquivalent: "t", modifiers: [.command, .shift]) {
-            MainWindow.show()
-            AppRouter.shared.openTerminals()
-        })
-        fileMenu.addItem(RXMenuItem(title: String(localized: "New Local Terminal"), keyEquivalent: "t", modifiers: .command) {
-            MainWindow.show()
-            AppRouter.shared.openLocalTerminal()
         })
         fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: String(localized: "Close Window"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -339,9 +291,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func enterBackgroundResidency(closing: NSWindow?) {
-        for context in TerminalManager.shared.sessionContexts {
-            context.termInterface.setActive(false)
-        }
         LiveStatusCenter.shared.setWindowVisible(false)
         MonitorCenter.shared.closeAll()
         if TransferQueue.shared.active.isEmpty {

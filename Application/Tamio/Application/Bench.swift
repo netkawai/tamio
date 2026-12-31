@@ -14,7 +14,6 @@
     import NSRemoteShell
     import TamioDesign
     import TamioModule
-    import TamioTerminal
     import AppKit
 
     extension Notification.Name {
@@ -63,14 +62,6 @@
                         if let machine = TamioStore.shared.machineGroup.machines.first {
                             let session = MonitorCenter.shared.installPreview(for: machine)
                             AppRouter.shared.route = .monitor(session.id)
-                        }
-                    case "terminal":
-                        // A terminal on the first server, for its toolbar.
-                        if let machine = TamioStore.shared.machineGroup.machines.first {
-                            TerminalManager.shared.createSession(withMachineID: machine.id)
-                            if let context = TerminalManager.shared.sessionContexts.last {
-                                AppRouter.shared.route = .terminal(context.id)
-                            }
                         }
                     default: AppRouter.shared.route = .home
                     }
@@ -214,9 +205,6 @@
             }
             // TAMIO_BENCH_LIVE=1 gives every card made-up live readings.
             if environment["TAMIO_BENCH_LIVE"] != nil { LiveStatusCenter.shared.installPreviews() }
-            for machine in TamioStore.shared.machineGroup.machines.prefix(Int(environment["TAMIO_BENCH_TERMINALS"] ?? "") ?? 0) {
-                TerminalManager.shared.createSession(withMachineID: machine.id)
-            }
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             // The toggle goes to the key window's responder chain.
             MainWindow.show()
@@ -230,12 +218,7 @@
             for page in pages.split(separator: ",").map(String.init) {
                 switch page {
                 case "servers": router.route = .servers
-                // Nothing in the content column, not even a page's toolbar.
-                case "blank": router.route = .terminal(UUID())
                 case "settings": router.route = .settings
-                case "terminal":
-                    guard let context = TerminalManager.shared.sessionContexts.first else { continue }
-                    router.route = .terminal(context.id)
                 default: router.route = .home
                 }
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -615,7 +598,7 @@
             report("open settings", [await settle { router.route = .settings }])
             report("open settings hitch", [longest])
             try? await Task.sleep(nanoseconds: 500_000_000)
-            let ids = ["general", "connection", "text", "colors", "cursor", "window", "input", "keyboard", "advanced", "about"]
+            let ids = ["general", "general.files", "connection.ssh", "connection.monitor", "mcp.server", "mcp.setup", "mcp.activity", "about.tamio", "about.updates", "about.acknowledgements"]
             var samples: [Double] = []
             var hitches: [Double] = []
             let rounds = Int(ProcessInfo.processInfo.environment["TAMIO_BENCH_REPEAT"] ?? "2") ?? 2
@@ -627,11 +610,10 @@
             }
             report("switch category", samples)
             report("switch category hitch", hitches)
-            await edits()
             var reopen: [Double] = []
             // TAMIO_BENCH_BLANK leaves for a page with nothing on it, so what
             // is measured is Settings going and coming and nothing else.
-            let away: Route = ProcessInfo.processInfo.environment["TAMIO_BENCH_BLANK"] != nil ? .terminal(UUID()) : .servers
+            let away: Route = .servers
             var leave: [Double] = []
             var leaveHitch: [Double] = []
             var reopenHitch: [Double] = []
@@ -646,11 +628,11 @@
             report("leave settings hitch", leaveHitch)
             report("reopen settings", reopen)
             report("reopen settings hitch", reopenHitch)
-            router.settingsSelection = "advanced"
+            router.settingsSelection = "about.acknowledgements"
             try? await Task.sleep(nanoseconds: 800_000_000)
             report("idle 0.4 s", [await settle {}, await settle {}, await settle {}])
             await scroll()
-            router.settingsSelection = "colors"
+            router.settingsSelection = "general.appearance"
             try? await Task.sleep(nanoseconds: 800_000_000)
             await scroll()
             NSLog("BENCH done")
@@ -669,28 +651,6 @@
             }
             report("change place", samples)
             report("change place hitch", hitches)
-        }
-
-        /// Changes a setting again and again, as dragging its control would,
-        /// then puts back what it had.
-        static func edits() async {
-            let router = AppRouter.shared
-            router.settingsSelection = "cursor"
-            try? await Task.sleep(nanoseconds: 800_000_000)
-            let key = "cursor-opacity"
-            let before = ConfigBenchmark.value(key)
-            var samples: [Double] = []
-            var hitches: [Double] = []
-            let count = Int(ProcessInfo.processInfo.environment["TAMIO_BENCH_EDITS"] ?? "12") ?? 12
-            for step in 0 ..< count {
-                let value = String(format: "%.2f", 0.4 + Double(step % 6) * 0.1)
-                samples.append(await settle { ConfigBenchmark.edit(key, value) })
-                hitches.append(longest)
-            }
-            report("edit a setting", samples)
-            report("edit a setting hitch", hitches)
-            ConfigBenchmark.edit(key, before)
-            try? await Task.sleep(nanoseconds: 800_000_000)
         }
 
         /// The main window as on screen. CGWindowListCreateImage, which Swift

@@ -38,9 +38,6 @@
       location = "group:Foundation/XMLCoder">
    </FileRef>
    <FileRef
-      location = "group:Foundation/TamioTerminal">
-   </FileRef>
-   <FileRef
       location = "group:Foundation/TamioDesign">
    </FileRef>
    <FileRef

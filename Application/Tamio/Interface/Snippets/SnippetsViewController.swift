@@ -4,14 +4,13 @@
 //
 //  Pure AppKit Snippets page (NSCollectionView card grid + group tabs),
 //  native SnippetEditorViewController, and native BatchRunViewController
-//  (NSTableView server status list + persistent Ghostty terminal output views).
+//  (NSTableView server status list + native text output views).
 //
 
 import AppKit
 import Combine
 import TamioDesign
 import TamioModule
-import TamioTerminal
 
 let snippetSymbolChoices = [
     "terminal", "chevron.left.forwardslash.chevron.right", "arrow.clockwise", "power",
@@ -564,7 +563,7 @@ final class BatchRunViewController: NSViewController, NSTableViewDataSource, NST
     private let stopBtn = RXButton(title: String(localized: "Stop"), kind: .bordered)
     private let doneBtn = RXButton(title: String(localized: "Done"), kind: .primary)
 
-    private var terminals: [RDMachine.ID: (id: UUID, term: TamioTerminalView, view: NSView)] = [:]
+    private var outputs: [RDMachine.ID: (id: UUID, view: NSScrollView, text: NSTextView)] = [:]
     private var selectedMachine: RDMachine.ID?
     nonisolated(unsafe) private var pollTimer: Timer?
     private var settled = false
@@ -633,13 +632,28 @@ final class BatchRunViewController: NSViewController, NSTableViewDataSource, NST
         outputHost.translatesAutoresizingMaskIntoConstraints = false
 
         for m in machines {
-            let tv = TamioTerminalView()
-            let v = tv.makeNativeContainerView()
-            v.translatesAutoresizingMaskIntoConstraints = false
-            outputHost.addSubview(v)
-            v.rxPinEdges(to: outputHost)
-            v.isHidden = (m != selectedMachine)
-            terminals[m] = (UUID(), tv, v)
+            let scroll = NSScrollView()
+            scroll.drawsBackground = false
+            scroll.hasVerticalScroller = true
+            scroll.autohidesScrollers = true
+            scroll.borderType = .noBorder
+            let text = NSTextView()
+            text.isEditable = false
+            text.isSelectable = true
+            text.drawsBackground = false
+            text.textColor = .rxInk
+            text.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+            text.textContainerInset = NSSize(width: 10, height: 10)
+            text.isVerticallyResizable = true
+            text.isHorizontallyResizable = false
+            text.autoresizingMask = [.width]
+            text.textContainer?.widthTracksTextView = true
+            scroll.documentView = text
+            scroll.translatesAutoresizingMaskIntoConstraints = false
+            outputHost.addSubview(scroll)
+            scroll.rxPinEdges(to: outputHost)
+            scroll.isHidden = (m != selectedMachine)
+            outputs[m] = (UUID(), scroll, text)
         }
 
         let mid = NSStackView(views: [listScroll, outputHost])
@@ -709,9 +723,9 @@ final class BatchRunViewController: NSViewController, NSTableViewDataSource, NST
     }
 
     private func poll() {
-        for (m, entry) in terminals {
+        for (m, entry) in outputs {
             let incoming = context.requestBuffer(for: entry.id, machine: m)
-            if !incoming.isEmpty { entry.term.write(incoming) }
+            if !incoming.isEmpty { append(incoming, to: entry.text) }
         }
         guard !settled else { return }
         let done = context.safeAccessCompletedMachines.count
@@ -725,6 +739,15 @@ final class BatchRunViewController: NSViewController, NSTableViewDataSource, NST
             tableView.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
         }
         if isFinished { settled = true }
+    }
+
+    private func append(_ text: String, to view: NSTextView) {
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+            .foregroundColor: NSColor.rxInk,
+        ]
+        view.textStorage?.append(NSAttributedString(string: text, attributes: attributes))
+        view.scrollToEndOfDocument(nil)
     }
 
     private func handleDone() {
@@ -753,7 +776,7 @@ final class BatchRunViewController: NSViewController, NSTableViewDataSource, NST
         let idx = tableView.selectedRow
         guard machines.indices.contains(idx) else { return }
         selectedMachine = machines[idx]
-        for (m, entry) in terminals { entry.view.isHidden = (m != selectedMachine) }
+        for (m, entry) in outputs { entry.view.isHidden = (m != selectedMachine) }
     }
 
     func tableView(_: NSTableView, rowViewForRow _: Int) -> NSTableRowView? {

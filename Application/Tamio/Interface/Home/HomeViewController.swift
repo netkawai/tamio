@@ -430,7 +430,7 @@ final class HomeViewController: NSViewController, TamioPageController, NSCollect
             onSelect: { [weak self] modifiers in
                 self?.handleCardSelection(machine.id, modifiers: modifiers)
             },
-            onDoubleClick: { ServerTool.terminal.show(machine.id) },
+            onDoubleClick: { ServerTool.files.show(machine.id) },
             onContextMenu: { [weak self] in
                 guard let self else { return ServerMenuBuilder.menu(for: machine.id, includesTools: true) }
                 if self.selectedMachineIDs.contains(machine.id), self.selectedMachineIDs.count > 1 {
@@ -484,7 +484,6 @@ private final class StatusCardItem: NSCollectionViewItem {
         card.isSelectedCard = selected
         card.onSelect = onSelect
         card.onDoubleClick = onDoubleClick
-        card.onOpenTerminal = { ServerTool.terminal.show(machine.id) }
         card.onMoreMenu = { ServerMenuBuilder.menu(for: machine.id, includesTools: false) }
         card.onContextMenu = onContextMenu
         card.onEdit = { ServerActions.edit(machine.id) }
@@ -518,7 +517,6 @@ private final class StatusCardItem: NSCollectionViewItem {
 private final class StatusCardContentView: RXCardView {
     var onSelect: ((NSEvent.ModifierFlags) -> Void)?
     var onDoubleClick: (() -> Void)?
-    var onOpenTerminal: (() -> Void)?
     var onMoreMenu: (() -> NSMenu)?
     var onContextMenu: (() -> NSMenu)?
     var onEdit: (() -> Void)?
@@ -529,7 +527,6 @@ private final class StatusCardContentView: RXCardView {
     private let nameLabel = RXRedactableLabel("", font: .systemFont(ofSize: 13, weight: .bold), color: .rxInk, lineBreak: .byTruncatingTail)
     private let osImageView = NSImageView()
     private let osLabel = NSTextField.rxLabel("", font: .rxHelp, color: .rxInkSecondary)
-    private let terminalButton = RXButton(title: String(localized: "Terminal"), systemImage: "terminal", kind: .plain, size: .small, iconOnly: true, tracksHover: false)
     private let moreButton = RXButton(title: String(localized: "More"), systemImage: "ellipsis", kind: .plain, size: .small, iconOnly: true, tracksHover: false)
 
     // Gauges container (CPU / MEM / DISK)
@@ -557,9 +554,6 @@ private final class StatusCardContentView: RXCardView {
         osImageView.imageScaling = .scaleProportionallyDown
         osImageView.contentTintColor = .rxInkSecondary
 
-        terminalButton.toolTip = String(localized: "Open Terminal")
-        terminalButton.onAction = { [weak self] in self?.onOpenTerminal?() }
-
         moreButton.toolTip = String(localized: "More actions")
         moreButton.onAction = { [weak self] in
             guard let self, let menu = self.onMoreMenu?() else { return }
@@ -572,7 +566,7 @@ private final class StatusCardContentView: RXCardView {
         spinner.controlSize = .small
         statusIcon.imageScaling = .scaleProportionallyDown
 
-        for sub: NSView in [dotView, flagLabel, nameLabel, osImageView, osLabel, terminalButton, moreButton, gaugesView, statusContainer] {
+        for sub: NSView in [dotView, flagLabel, nameLabel, osImageView, osLabel, moreButton, gaugesView, statusContainer] {
             addSubview(sub)
         }
         for sub: NSView in [cpuRing, memRing, diskRing, cpuCap, memCap, diskCap] {
@@ -724,8 +718,7 @@ private final class StatusCardContentView: RXCardView {
         // Trailing action buttons
         let btnS = RX.smallControlHeight
         moreButton.frame = NSRect(x: bounds.width - padX - btnS, y: topY, width: btnS, height: btnS)
-        terminalButton.frame = NSRect(x: moreButton.frame.minX - 2 - btnS, y: topY, width: btnS, height: btnS)
-        let rightLimit = terminalButton.frame.minX - RX.Space.s2
+        let rightLimit = moreButton.frame.minX - RX.Space.s2
 
         // Leading dot + flag + name + OS
         var x = padX

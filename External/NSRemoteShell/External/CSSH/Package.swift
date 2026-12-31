@@ -23,6 +23,9 @@ let package = Package(
                 // they are <libssl/openssl/…>; libssh2 asks for <openssl/…>.
                 .headerSearchPath("openssl"),
                 .define("LIBSSH2_OPENSSL"),
+                // Enables libssh2_trace(); NSRemoteShell only calls it when
+                // TAMIO_SSH_TRACE is set, so normal builds stay silent.
+                .define("LIBSSH2DEBUG"),
                 .define("HAVE_UNISTD_H"),
                 .define("HAVE_INTTYPES_H"),
                 .define("HAVE_SYS_SELECT_H"),

@@ -72,17 +72,7 @@ final class ServersViewController: NSViewController, TamioPageController, NSTabl
         redactItem.label = String(localized: "Hide Details")
         redactItem.view = redactBtn
 
-        let openTermsItem = MainWindowController.makePlainToolbarItem(
-            id: "servers.openTerminals",
-            systemImage: "rectangle.stack.badge.plus",
-            label: String(localized: "Open Terminals…"),
-            tooltip: String(localized: "Pick several servers and open a terminal on each"),
-            enabled: !TamioStore.shared.machineGroup.machines.isEmpty
-        ) { [weak self] in
-            self?.openMultipleTerminals()
-        }
-
-        return [importItem, redactItem, openTermsItem]
+        return [importItem, redactItem]
     }
 
     var toolbarPrimaryAction: TamioPrimaryAction? {
@@ -369,14 +359,10 @@ final class ServersViewController: NSViewController, TamioPageController, NSTabl
         return menu
     }
 
-    @objc private func openMultipleTerminals() {
-        AppRouter.shared.openTerminals()
-    }
-
     @objc private func tableDoubleClicked() {
         let row = tableView.clickedRow
         guard machines.indices.contains(row) else { return }
-        ServerTool.terminal.show(machines[row].id)
+        ServerTool.files.show(machines[row].id)
     }
 
     private func selectedMachineIDs() -> [RDMachine.ID] {
@@ -657,16 +643,13 @@ private final class ServerActionsCellView: NSView {
     private var machineID: RDMachine.ID?
     private let filesBtn = RXButton(title: ServerTool.files.title, kind: .bordered, size: .small, tracksHover: false)
     private let monitorBtn = RXButton(title: ServerTool.monitor.title, kind: .bordered, size: .small, tracksHover: false)
-    private let termBtn = RXButton(title: ServerTool.terminal.title, kind: .bordered, size: .small, tracksHover: false)
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         filesBtn.onAction = { [weak self] in if let id = self?.machineID { ServerTool.files.show(id) } }
         monitorBtn.onAction = { [weak self] in if let id = self?.machineID { ServerTool.monitor.show(id) } }
-        termBtn.onAction = { [weak self] in if let id = self?.machineID { ServerTool.terminal.show(id) } }
         addSubview(filesBtn)
         addSubview(monitorBtn)
-        addSubview(termBtn)
     }
 
     @available(*, unavailable)
@@ -681,12 +664,9 @@ private final class ServerActionsCellView: NSView {
         let h = RX.smallControlHeight
         let y = (bounds.height - h) / 2
         let gap: CGFloat = RX.Space.s1
-        let tw = termBtn.intrinsicContentSize.width
         let mw = monitorBtn.intrinsicContentSize.width
         let fw = filesBtn.intrinsicContentSize.width
-        var x = bounds.width - tw
-        termBtn.frame = NSRect(x: x, y: y, width: tw, height: h)
-        x -= gap + mw
+        var x = bounds.width - mw
         monitorBtn.frame = NSRect(x: x, y: y, width: mw, height: h)
         x -= gap + fw
         filesBtn.frame = NSRect(x: x, y: y, width: fw, height: h)

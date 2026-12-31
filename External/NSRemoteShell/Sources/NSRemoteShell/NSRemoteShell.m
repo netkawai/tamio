@@ -96,6 +96,27 @@ static NSString *NSRemoteShellHostKeyTypeName(int type) {
     }
 }
 
+/// TAMIO_SSH_TRACE=1 (or all) turns on libssh2's wire-level trace: key exchange,
+/// authentication, channels, SFTP and socket reads/writes. A numeric value is
+/// used as the LIBSSH2_TRACE_* bitmask.
+static int NSRemoteShellTraceMask(void) {
+    NSString *value = NSProcessInfo.processInfo.environment[@"TAMIO_SSH_TRACE"];
+    if (value.length == 0) { return 0; }
+    NSString *lower = value.lowercaseString;
+    if ([value isEqualToString:@"1"] || [lower isEqualToString:@"all"] || [lower isEqualToString:@"yes"] || [lower isEqualToString:@"true"]) {
+        return LIBSSH2_TRACE_TRANS
+            | LIBSSH2_TRACE_KEX
+            | LIBSSH2_TRACE_AUTH
+            | LIBSSH2_TRACE_CONN
+            | LIBSSH2_TRACE_SCP
+            | LIBSSH2_TRACE_SFTP
+            | LIBSSH2_TRACE_ERROR
+            | LIBSSH2_TRACE_PUBLICKEY
+            | LIBSSH2_TRACE_SOCKET;
+    }
+    return value.intValue;
+}
+
 #pragma mark init
 
 - (instancetype)init {
@@ -746,6 +767,13 @@ static NSString *NSRemoteShellHostKeyTypeName(int type) {
     }
     self.associatedSession = constructorSession;
 
+    int traceMask = NSRemoteShellTraceMask();
+    if (traceMask != 0) {
+        libssh2_trace(constructorSession, traceMask);
+        NSRLog(@"SSH trace enabled (mask 0x%x) for %@:%@", traceMask, self.remoteHost, self.remotePort);
+    }
+    NSRLog(@"SSH handshake starting with %@:%@", self.remoteHost, self.remotePort);
+
     libssh2_session_set_timeout(constructorSession, [self.operationTimeout doubleValue] * 1000);
 
     libssh2_session_set_blocking(constructorSession, 0);
@@ -829,6 +857,7 @@ static NSString *NSRemoteShellHostKeyTypeName(int type) {
     libssh2_keepalive_config(constructorSession, 0, 2);
     
     self.connected = YES;
+    NSRLog(@"SSH handshake completed with %@:%@ (%@)", self.remoteHost, self.remotePort, self.resolvedRemoteIpAddress);
     NSRLog(@"constructed libssh2 session to %@ with %@", self.remoteHost, self.resolvedRemoteIpAddress);
 }
 

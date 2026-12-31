@@ -13,10 +13,14 @@ the user. To release, rename that heading to the version and date
 
 ## [Unreleased]
 
+### Added
+- **SSH handshake tracing for debugging.** Start a debug build with `TAMIO_SSH_TRACE=1` to turn on libssh2's wire-level trace of key exchange, authentication, channels, SFTP and socket I/O, alongside log lines when a handshake starts and completes. A numeric value is used as the `LIBSSH2_TRACE_*` bitmask.
+
 ### Changed
 - **Home's group filter on iOS and iPadOS is a menu at the top left.** The All / group strip above the cards is gone; a button where Select used to be shows the current group and opens a menu of All and every group, the current one checked. It appears only once a server has a group, and Home's cards now always fill the screen like Servers.
 
 ### Removed
+- **Terminal and Ghostty removed from the Mac app.** The Terminal tab, terminal sessions, local terminal menu items and the TamioTerminal/Ghostty package dependency are gone, leaving the WinSCP-style Files and Monitor tools. Snippets batch output now uses a native text view, and Settings uses its own AppKit section list instead of the Ghostty configuration controller.
 - **Removed the Select multi-select button on iOS and iPadOS.** Home and Servers keep a cleaner navigation bar without batch selection controls on mobile.
 
 ### Fixed

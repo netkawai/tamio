@@ -820,7 +820,7 @@ final class ServerEditorViewController: NSViewController {
                     let created = self.save(banner: remoteBanner)
                     self.close()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                        AppRouter.shared.openTerminal(machine: created.id)
+                        AppRouter.shared.openFileTransfer(machine: created.id)
                     }
                 } else {
                     let msg: String

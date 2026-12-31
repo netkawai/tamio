@@ -33,10 +33,6 @@ enum PageFactory {
         SettingsViewController()
     }
 
-    static func makeTerminalController(context: TerminalManager.Context) -> NSViewController {
-        TerminalViewController(context: context)
-    }
-
     static func makeFileTransferController(context: FileTransferContext) -> NSViewController {
         FileTransferViewController(context: context)
     }

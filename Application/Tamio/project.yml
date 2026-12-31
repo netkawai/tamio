@@ -13,7 +13,6 @@ options:
   groupSortPosition: top
 packages:
   TamioModule: { path: ../../Foundation/TamioModule }
-  TamioTerminal: { path: ../../Foundation/TamioTerminal }
   MachineStatus: { path: ../../Foundation/MachineStatus }
   MachineStatusView: { path: ../../Foundation/MachineStatusView }
 settings:
@@ -78,7 +77,6 @@ targets:
         basedOnDependencyAnalysis: false
     dependencies:
       - package: TamioModule
-      - package: TamioTerminal
       - package: MachineStatus
       - package: MachineStatusView
       - framework: ../../External/Sparkle/Sparkle.framework

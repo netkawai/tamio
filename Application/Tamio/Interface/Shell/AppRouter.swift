@@ -9,7 +9,6 @@ import Combine
 import Foundation
 import MachineStatusView
 import TamioModule
-import TamioTerminal
 
 enum Route: Hashable {
     case home
@@ -18,9 +17,24 @@ enum Route: Hashable {
     case snippets
     case portForward
     case settings
-    case terminal(UUID)
     case monitor(UUID)
     case transfer(UUID)
+}
+
+/// Which Settings section is shown. The app holds one so any page can open
+/// Settings at a section.
+@MainActor
+final class SettingsNavigation: ObservableObject {
+    @Published var selection: String
+
+    init(_ selection: String) {
+        self.selection = selection
+    }
+
+    func go(_ id: String) {
+        guard id != selection else { return }
+        selection = id
+    }
 }
 
 /// The router and everything it publishes are main-thread state, like the
@@ -35,21 +49,11 @@ final class AppRouter: ObservableObject {
                 lastPlace = route
             } else if let owner = owner(of: route) {
                 lastRoute[owner] = route
-                if case let .terminal(id) = route { lastTerminal[owner] = id }
             }
         }
     }
-    /// The page each server (or Quick Connect terminal) showed last, so its
-    /// sidebar row returns to the same tool.
+    /// The page each server showed last, so its sidebar row returns to the same tool.
     private var lastRoute: [SessionOwner: Route] = [:]
-    /// The terminal each server showed last, for the switcher's Terminal.
-    private var lastTerminal: [SessionOwner: UUID] = [:]
-
-    /// The server's terminal used last, else its first.
-    func preferredTerminal(of owner: SessionOwner) -> TerminalManager.Context? {
-        let open = terminals(of: owner)
-        return open.first { $0.id == lastTerminal[owner] } ?? open.first
-    }
     /// The last page that is not a session; closing a session returns here.
     private(set) var lastPlace: Route = .home
     /// The sidebar is shown. Changed through `toggleSidebar()`, which moves
@@ -70,10 +74,10 @@ final class AppRouter: ObservableObject {
         get { serverEditor == .new }
         set { serverEditor = newValue ? .new : nil }
     }
-    /// Settings category to show when Settings opens.
-    /// Settings follows this itself, so a change of category does not go
+    /// Settings section to show when Settings opens.
+    /// Settings follows this itself, so a change of section does not go
     /// through every view that watches the router.
-    let settingsNavigation = ConfigNavigation(SettingsCategory.general)
+    let settingsNavigation = SettingsNavigation(SettingsCategory.general)
     var settingsSelection: String {
         get { settingsNavigation.selection }
         set { settingsNavigation.go(newValue) }
@@ -83,10 +87,6 @@ final class AppRouter: ObservableObject {
 
     private init() {
         // When a session closes, leave its page.
-        leaveWhenSessionEnds(TerminalManager.shared.$sessionContexts) {
-            if case let .terminal(id) = $0 { return id }
-            return nil
-        }
         leaveWhenSessionEnds(MonitorCenter.shared.$sessions) {
             if case let .monitor(id) = $0 { return id }
             return nil
@@ -111,47 +111,7 @@ final class AppRouter: ObservableObject {
             .store(in: &cancellables)
     }
 
-    private var opensAutomatically: Bool {
-        TamioStore.shared.openInterfaceAutomatically
-    }
-
     // MARK: - Session actions
-
-    /// A terminal on the server; `force` opens another without asking when
-    /// one is open (Duplicate Terminal).
-    func openTerminal(machine: RDMachine.ID, force: Bool = false) {
-        let machineObject = TamioStore.shared.machineGroup[machine]
-        guard machineObject.isNotPlaceholder() else {
-            Dialogs.presentError(with: String(localized: "This server's details could not be read."))
-            return
-        }
-        TerminalManager.shared.createSession(withMachineObject: machineObject, force: force) { [weak self] context in
-            guard let self, force || self.opensAutomatically else { return }
-            self.route = .terminal(context.id)
-        }
-    }
-
-    /// A new terminal on the server that runs `initialCommand` once signed in.
-    func openTerminal(machine: RDMachine.ID, initialCommand: String) {
-        let manager = TerminalManager.shared
-        let machineObject = TamioStore.shared.machineGroup[machine]
-        guard machineObject.isNotPlaceholder() else { return }
-        manager.createSession(withMachineObject: machineObject, force: true) { [weak self] context in
-            context.initialCommand = initialCommand
-            self?.route = .terminal(context.id)
-        }
-    }
-
-    /// A terminal with a shell on this Mac, shown at once: the user asked for it.
-    func openLocalTerminal() {
-        let context = TerminalManager.shared.createLocalSession()
-        route = .terminal(context.id)
-    }
-
-    func openTerminal(command: SSHCommandReader) {
-        let context = TerminalManager.shared.createSession(withCommand: command)
-        if opensAutomatically { route = .terminal(context.id) }
-    }
 
     func openMonitor(machine: RDMachine.ID) {
         do {
@@ -180,33 +140,11 @@ final class AppRouter: ObservableObject {
         MenubarTool.shared.createRuncat(for: machine)
     }
 
-    /// Pick one or more servers, then open a terminal for each.
-    @MainActor
-    func openTerminals() {
-        ServerPickerPanel.present(
-            title: "Open Terminals",
-            confirmTitle: "Open",
-            allowsMany: true
-        ) { machines in
-            for machine in machines {
-                TerminalManager.shared.createSession(withMachineID: machine) { _ in }
-            }
-            if let first = TerminalManager.shared.sessionContexts.last(where: { machines.contains($0.machine.id) }),
-               self.opensAutomatically
-            {
-                self.route = .terminal(first.id)
-            }
-        }
-    }
-
     // MARK: - Sessions by server
 
     /// Who a session page belongs to.
     func owner(of route: Route) -> SessionOwner? {
         switch route {
-        case let .terminal(id):
-            guard let context = TerminalManager.shared.sessionContexts.first(where: { $0.id == id }) else { return nil }
-            return context.remoteType == .machine ? .server(context.machine.id) : .command(context.id)
         case let .transfer(id):
             return FileTransferManager.shared.transfers.first { $0.id == id }.map { .server($0.machine.id) }
         case let .monitor(id):
@@ -216,28 +154,16 @@ final class AppRouter: ObservableObject {
         }
     }
 
-    /// Every open session page, terminals first, then files and monitors.
+    /// Every open session page: files and monitors.
     var sessionRoutes: [Route] {
-        TerminalManager.shared.sessionContexts.map { .terminal($0.id) }
-            + FileTransferManager.shared.transfers.map { .transfer($0.id) }
+        FileTransferManager.shared.transfers.map { .transfer($0.id) }
             + MonitorCenter.shared.sessions.map { .monitor($0.id) }
     }
 
-    /// Servers and Quick Connect terminals with something open, in the order
-    /// their first session opened.
+    /// Servers with something open, in the order their first session opened.
     var openOwners: [SessionOwner] {
         var seen = Set<SessionOwner>()
         return sessionRoutes.compactMap(owner(of:)).filter { seen.insert($0).inserted }
-    }
-
-    /// The terminals of a server or Quick Connect command, in the order they opened.
-    func terminals(of owner: SessionOwner) -> [TerminalManager.Context] {
-        TerminalManager.shared.sessionContexts.filter { context in
-            switch owner {
-            case let .server(id): return context.remoteType == .machine && context.machine.id == id
-            case let .command(id): return context.id == id
-            }
-        }
     }
 
     func routes(of owner: SessionOwner) -> [Route] {
@@ -254,15 +180,11 @@ final class AppRouter: ObservableObject {
         }
     }
 
-    /// Closes every session of a server or Quick Connect terminal.
+    /// Closes every session of a server.
     @MainActor
     func closeAll(_ owner: SessionOwner) {
         for route in routes(of: owner) {
             switch route {
-            case let .terminal(id):
-                if let context = TerminalManager.shared.sessionContexts.first(where: { $0.id == id }) {
-                    TerminalManager.shared.closeSession(withContextID: context.id)
-                }
             case let .transfer(id):
                 FileTransferManager.shared.end(for: id)
             case let .monitor(id):
@@ -289,17 +211,15 @@ enum ServerEditorTarget: Hashable {
     }
 }
 
-/// What owns a group of session pages: a saved server, or one Quick Connect
-/// terminal (which has no saved server to group under).
+/// What owns a group of session pages: a saved server.
 enum SessionOwner: Hashable {
     case server(RDMachine.ID)
-    case command(UUID)
 }
 
 extension Route {
     var isSession: Bool {
         switch self {
-        case .terminal, .monitor, .transfer: return true
+        case .monitor, .transfer: return true
         default: return false
         }
     }

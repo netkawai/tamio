@@ -29,8 +29,8 @@ final class AppStatusItem: NSObject, NSMenuDelegate {
         guard statusItem == nil else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
-            let symbol = NSImage(systemSymbolName: "apple.terminal", accessibilityDescription: "Tamio")
-                ?? NSImage(systemSymbolName: "terminal", accessibilityDescription: "Tamio")
+            let symbol = NSImage(systemSymbolName: "folder", accessibilityDescription: "Tamio")
+                ?? NSImage(systemSymbolName: "externaldrive", accessibilityDescription: "Tamio")
             let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
             let image = symbol?.withSymbolConfiguration(config)
             image?.isTemplate = true
@@ -56,27 +56,6 @@ final class AppStatusItem: NSObject, NSMenuDelegate {
         menu.addItem(RXMenuItem(title: String(localized: "Open Tamio")) {
             MainWindow.show()
         })
-        menu.addItem(RXMenuItem(title: String(localized: "New Local Terminal")) {
-            MainWindow.show()
-            AppRouter.shared.openLocalTerminal()
-        })
-
-        let sessions = TerminalManager.shared.sessionContexts
-        if !sessions.isEmpty {
-            menu.addItem(.separator())
-            let header = NSMenuItem(title: String(localized: "Sessions"), action: nil, keyEquivalent: "")
-            header.isEnabled = false
-            menu.addItem(header)
-            for context in sessions {
-                let id = context.id
-                let item = RXMenuItem(title: context.navigationTitle) {
-                    MainWindow.show()
-                    AppRouter.shared.route = .terminal(id)
-                }
-                item.image = NSImage(systemSymbolName: "terminal", accessibilityDescription: nil)
-                menu.addItem(item)
-            }
-        }
 
         let machines = TamioStore.shared.machineGroup.machines.sorted {
             $0.name.localizedStandardCompare($1.name) == .orderedAscending
@@ -90,7 +69,7 @@ final class AppStatusItem: NSObject, NSMenuDelegate {
                 let label = machine.countryFlag.map { "\($0) \(machine.name)" } ?? machine.name
                 serversMenu.addItem(RXMenuItem(title: label) {
                     MainWindow.show()
-                    AppRouter.shared.openTerminal(machine: id)
+                    AppRouter.shared.openFileTransfer(machine: id)
                 })
             }
             serversItem.submenu = serversMenu

@@ -52,15 +52,12 @@ final class SidebarViewController: NSViewController {
 
     private enum SessionRowKey: Hashable {
         case owner(SessionOwner)
-        case terminal(UUID)
     }
 
     // Dynamic session section
     private let sessionsHeader = SidebarSectionHeaderView(String(localized: "Sessions"))
     private let sessionsStack = NSStackView()
     private var ownerRows: [SessionOwner: SidebarItemRowView] = [:]
-    private var terminalRows: [UUID: SidebarItemRowView] = [:]
-    private var terminalTitleCancellables: [UUID: AnyCancellable] = [:]
     private var sessionOrder: [SessionRowKey] = []
     private var multiSelectedSessions: Set<SessionRowKey> = []
     private var selectionAnchor: SessionRowKey?
@@ -213,8 +210,7 @@ final class SidebarViewController: NSViewController {
             }
             .store(in: &cancellables)
 
-        Publishers.Merge3(
-            TerminalManager.shared.$sessionContexts.map { _ in () },
+        Publishers.Merge(
             FileTransferManager.shared.$transfers.map { _ in () },
             MonitorCenter.shared.$sessions.map { _ in () }
         )
@@ -267,8 +263,6 @@ final class SidebarViewController: NSViewController {
             sub.removeFromSuperview()
         }
         ownerRows.removeAll()
-        terminalRows.removeAll()
-        terminalTitleCancellables.removeAll()
         sessionOrder.removeAll()
 
         let redacted = TamioStore.shared.machineRedacted == .all
@@ -300,45 +294,6 @@ final class SidebarViewController: NSViewController {
             sessionsStack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: sessionsStack.widthAnchor).isActive = true
             ownerRows[owner] = row
-
-            let terms = router.terminals(of: owner)
-            if terms.count > 1 {
-                for ctx in terms {
-                    let termKey = SessionRowKey.terminal(ctx.id)
-                    sessionOrder.append(termKey)
-
-                    let tRow = SidebarItemRowView(metrics: metrics)
-                    tRow.configureTerminal(title: ctx.sidebarTitle, closed: ctx.closed)
-                    tRow.toolTip = ctx.navigationSubtitle.isEmpty ? ctx.sidebarTitle : ctx.navigationSubtitle
-                    tRow.onClick = { [weak self] modifiers in
-                        self?.handleSessionClick(termKey, modifiers: modifiers) {
-                            AppRouter.shared.route = .terminal(ctx.id)
-                        }
-                    }
-                    tRow.onClose = {
-                        TerminalSessionActions.close(ctx)
-                    }
-                    tRow.menuProvider = { [weak self] in
-                        guard let self else { return nil }
-                        if self.multiSelectedSessions.contains(termKey), self.multiSelectedSessions.count > 1 {
-                            return self.buildMultiSessionMenu()
-                        }
-                        self.clearMultiSelection()
-                        return self.buildTerminalMenu(ctx)
-                    }
-                    sessionsStack.addArrangedSubview(tRow)
-                    tRow.widthAnchor.constraint(equalTo: sessionsStack.widthAnchor).isActive = true
-                    terminalRows[ctx.id] = tRow
-
-                    terminalTitleCancellables[ctx.id] = ctx.objectWillChange
-                        .throttle(for: .milliseconds(100), scheduler: DispatchQueue.main, latest: true)
-                        .sink { [weak tRow, weak ctx] _ in
-                            guard let tRow, let ctx else { return }
-                            tRow.configureTerminal(title: ctx.sidebarTitle, closed: ctx.closed)
-                            tRow.toolTip = ctx.navigationSubtitle.isEmpty ? ctx.sidebarTitle : ctx.navigationSubtitle
-                        }
-                }
-            }
         }
 
         // Drop selections for sessions that have closed.
@@ -353,9 +308,7 @@ final class SidebarViewController: NSViewController {
     private func activeSessionKey() -> SessionRowKey? {
         let router = AppRouter.shared
         let route = router.route
-        if case let .terminal(id) = route, let owner = router.owner(of: route), router.terminals(of: owner).count > 1 {
-            return .terminal(id)
-        } else if route.isSession, let owner = router.owner(of: route) {
+        if route.isSession, let owner = router.owner(of: route) {
             return .owner(owner)
         }
         return nil
@@ -401,10 +354,6 @@ final class SidebarViewController: NSViewController {
         guard !routes.isEmpty else { return }
         if routes.count == 1 {
             switch routes[0] {
-            case let .terminal(id):
-                if let ctx = TerminalManager.shared.sessionContexts.first(where: { $0.id == id }) {
-                    TerminalSessionActions.close(ctx)
-                }
             case let .transfer(id):
                 if let ctx = FileTransferManager.shared.transfers.first(where: { $0.id == id }) {
                     FileTransferSessionActions.close(ctx)
@@ -417,18 +366,7 @@ final class SidebarViewController: NSViewController {
             return
         }
 
-        let hasLiveTerminal = AppRouter.shared.terminals(of: owner).contains { !$0.closed }
-        if hasLiveTerminal, !TamioStore.shared.disableConformation {
-            Dialogs.requiresConfirmation(
-                message: String(localized: "Close everything open on \(title)?"),
-                confirmTitle: String(localized: "Close All"),
-                destructive: true
-            ) { confirmed in
-                if confirmed { AppRouter.shared.closeAll(owner) }
-            }
-        } else {
-            AppRouter.shared.closeAll(owner)
-        }
+        AppRouter.shared.closeAll(owner)
     }
 
     private func closeSelectedSessions() {
@@ -436,46 +374,17 @@ final class SidebarViewController: NSViewController {
         guard !targets.isEmpty else { return }
 
         var ownersToClose: [SessionOwner] = []
-        var terminalsToClose: [TerminalManager.Context] = []
-        var hasLiveTerminal = false
-
         for key in targets {
             switch key {
             case let .owner(owner):
                 ownersToClose.append(owner)
-                if AppRouter.shared.terminals(of: owner).contains(where: { !$0.closed }) {
-                    hasLiveTerminal = true
-                }
-            case let .terminal(id):
-                if let ctx = TerminalManager.shared.sessionContexts.first(where: { $0.id == id }) {
-                    terminalsToClose.append(ctx)
-                    if !ctx.closed { hasLiveTerminal = true }
-                }
             }
         }
 
-        let performClose: @MainActor () -> Void = { [weak self] in
-            for owner in ownersToClose {
-                AppRouter.shared.closeAll(owner)
-            }
-            for ctx in terminalsToClose {
-                TerminalManager.shared.closeSession(withContextID: ctx.id)
-            }
-            self?.clearMultiSelection()
+        for owner in ownersToClose {
+            AppRouter.shared.closeAll(owner)
         }
-
-        if hasLiveTerminal, !TamioStore.shared.disableConformation {
-            Dialogs.requiresConfirmation(
-                message: String(localized: "Close \(targets.count) sessions?"),
-                informative: String(localized: "Open terminal connections will be closed."),
-                confirmTitle: String(localized: "Close Sessions"),
-                destructive: true
-            ) { confirmed in
-                if confirmed { performClose() }
-            }
-        } else {
-            performClose()
-        }
+        clearMultiSelection()
     }
 
     private func buildMultiSessionMenu() -> NSMenu {
@@ -496,11 +405,8 @@ final class SidebarViewController: NSViewController {
         let route = router.route
         var selectedPlace: Route?
         var selectedOwner: SessionOwner?
-        var selectedTerminal: UUID?
 
-        if case let .terminal(id) = route, let owner = router.owner(of: route), router.terminals(of: owner).count > 1 {
-            selectedTerminal = id
-        } else if route.isSession {
+        if route.isSession {
             selectedOwner = router.owner(of: route)
         } else {
             selectedPlace = route
@@ -514,10 +420,6 @@ final class SidebarViewController: NSViewController {
             row.isSelectedRow = (o == selectedOwner)
             row.isMultiSelected = multiSelectedSessions.contains(.owner(o))
         }
-        for (id, row) in terminalRows {
-            row.isSelectedRow = (id == selectedTerminal)
-            row.isMultiSelected = multiSelectedSessions.contains(.terminal(id))
-        }
     }
 
     private func caseIsServer(_ owner: SessionOwner) -> Bool {
@@ -530,17 +432,16 @@ final class SidebarViewController: NSViewController {
         case let .server(id):
             let machine = TamioStore.shared.machineGroup[id]
             return [machine.countryFlag, machine.name].compactMap { $0 }.joined(separator: " ")
-        case let .command(id):
-            return TerminalManager.shared.sessionContexts.first { $0.id == id }?.displayName ?? String(localized: "Terminal")
         }
     }
 
     private func openTools(for owner: SessionOwner) -> [ServerTool] {
         let routes = AppRouter.shared.routes(of: owner)
         return ServerTool.allCases.filter { tool in
-            routes.contains { route in
+            guard tool != .terminal else { return false }
+            return routes.contains { route in
                 switch (tool, route) {
-                case (.terminal, .terminal), (.files, .transfer), (.monitor, .monitor): return true
+                case (.files, .transfer), (.monitor, .monitor): return true
                 default: return false
                 }
             }
@@ -554,20 +455,8 @@ final class SidebarViewController: NSViewController {
         let router = AppRouter.shared
         let routes = router.routes(of: owner)
 
-        if let terminal = router.terminals(of: owner).first {
-            menu.addItem(RXMenuItem(title: String(localized: "Duplicate Terminal")) { terminal.duplicate() })
-            menu.addItem(.separator())
-        }
-
         for route in routes {
             switch route {
-            case let .terminal(id):
-                if let ctx = TerminalManager.shared.sessionContexts.first(where: { $0.id == id }) {
-                    if ctx.closed {
-                        menu.addItem(RXMenuItem(title: String(localized: "Reconnect \(ctx.sidebarTitle)")) { ctx.reconnect() })
-                    }
-                    menu.addItem(RXMenuItem(title: String(localized: "Close \(ctx.sidebarTitle)")) { TerminalSessionActions.close(ctx) })
-                }
             case let .transfer(id):
                 if let ctx = FileTransferManager.shared.transfers.first(where: { $0.id == id }) {
                     menu.addItem(RXMenuItem(title: String(localized: "Close Files")) { FileTransferSessionActions.close(ctx) })
@@ -591,17 +480,6 @@ final class SidebarViewController: NSViewController {
                 }
             })
         }
-        return menu
-    }
-
-    private func buildTerminalMenu(_ context: TerminalManager.Context) -> NSMenu {
-        let menu = NSMenu()
-        menu.addItem(RXMenuItem(title: String(localized: "Duplicate Terminal")) { context.duplicate() })
-        if context.closed {
-            menu.addItem(RXMenuItem(title: String(localized: "Reconnect")) { context.reconnect() })
-        }
-        menu.addItem(.separator())
-        menu.addItem(RXMenuItem(title: String(localized: "Close Terminal")) { TerminalSessionActions.close(context) })
         return menu
     }
 }

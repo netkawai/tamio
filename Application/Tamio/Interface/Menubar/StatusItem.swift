@@ -40,10 +40,6 @@ class MenubarStatusItem: NSObject, Identifiable {
         super.init()
         toggle = { [weak self] in self?.togglePopover() }
         item.onOpenApp = { Mac.openApp?() }
-        item.onNewLocalTerminal = {
-            Mac.openApp?()
-            AppRouter.shared.openLocalTerminal()
-        }
         observeSession()
     }
 
@@ -161,11 +157,11 @@ final class MenubarPopoverViewController: NSViewController {
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
 
         // Footer actions
-        let termBtn = RXButton(title: String(localized: "Terminal"), systemImage: "terminal", kind: .bordered, size: .small) { [weak self] in
+        let termBtn = RXButton(title: String(localized: "Files"), systemImage: "folder", kind: .bordered, size: .small) { [weak self] in
             guard let self else { return }
             self.onDismiss()
             MainWindow.show()
-            ServerTool.terminal.show(self.session.machine.id)
+            ServerTool.files.show(self.session.machine.id)
         }
         let monBtn = RXButton(title: String(localized: "Monitor"), systemImage: "waveform.path.ecg", kind: .bordered, size: .small) { [weak self] in
             guard let self else { return }

@@ -17,9 +17,6 @@ enum ServerMenuBuilder {
         let router = AppRouter.shared
 
         if includesTools {
-            menu.addItem(RXMenuItem(title: String(localized: "Open Terminal"), systemImage: ServerTool.terminal.systemImage) {
-                ServerTool.terminal.show(machine)
-            })
             menu.addItem(RXMenuItem(title: String(localized: "Open Files"), systemImage: ServerTool.files.systemImage) {
                 ServerTool.files.show(machine)
             })
@@ -28,9 +25,6 @@ enum ServerMenuBuilder {
             })
         }
 
-        menu.addItem(RXMenuItem(title: String(localized: "New Terminal"), systemImage: "plus.rectangle") {
-            router.openTerminal(machine: machine)
-        })
         menu.addItem(RXMenuItem(title: String(localized: "Show in Menu Bar"), systemImage: "menubar.rectangle") {
             router.showInMenuBar(machine: machine)
         })
@@ -66,11 +60,6 @@ enum ServerMenuBuilder {
         let menu = NSMenu()
         let count = machines.count
 
-        menu.addItem(RXMenuItem(title: String(localized: "Open Terminal (\(count))"), systemImage: ServerTool.terminal.systemImage) {
-            for id in machines {
-                ServerTool.terminal.show(id)
-            }
-        })
         menu.addItem(RXMenuItem(title: String(localized: "Copy Addresses (\(count))"), systemImage: "doc.on.doc") {
             let store = TamioStore.shared
             let addresses = machines.map { store.machineGroup[$0].remoteAddress }.filter { !$0.isEmpty }
@@ -96,16 +85,16 @@ enum ServerMenuBuilder {
     }
 }
 
-/// Native AppKit Terminal · Files · Monitor tab strip for session page toolbars.
+/// Native AppKit Files · Monitor tab strip for session page toolbars.
 @MainActor
 final class ServerToolSwitcherView: NSView {
     private let strip: RXTabStrip<ServerTool>
 
     init(machine: RDMachine.ID, current: ServerTool) {
-        let options = ServerTool.allCases.map { tool in
+        let options = ServerTool.allCases.filter { $0 != .terminal }.map { tool in
             let tip: String
             switch tool {
-            case .terminal: tip = String(localized: "Open an SSH terminal on this server")
+            case .terminal: tip = ""
             case .files: tip = String(localized: "Browse, upload and download files over SFTP")
             case .monitor: tip = String(localized: "Watch CPU, memory, disk and network usage")
             }
@@ -115,7 +104,7 @@ final class ServerToolSwitcherView: NSView {
             tool.show(machine)
         }
         super.init(frame: .zero)
-        toolTip = String(localized: "Switch between this server's terminal, files and monitor")
+        toolTip = String(localized: "Switch between this server's files and monitor")
         strip.translatesAutoresizingMaskIntoConstraints = false
         addSubview(strip)
         NSLayoutConstraint.activate([

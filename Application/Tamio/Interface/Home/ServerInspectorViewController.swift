@@ -753,14 +753,6 @@ private final class InspectorContainersVC: NSViewController {
                     m.addItem(RXMenuItem(title: String(localized: "Start")) { self.act("start", c) })
                 }
                 m.addItem(.separator())
-                m.addItem(RXMenuItem(title: String(localized: "Logs")) {
-                    AppRouter.shared.openTerminal(machine: self.machine, initialCommand: "docker logs -f --tail 200 \(c.name)")
-                })
-                if c.running {
-                    m.addItem(RXMenuItem(title: String(localized: "Shell")) {
-                        AppRouter.shared.openTerminal(machine: self.machine, initialCommand: "docker exec -it \(c.name) sh -c 'command -v bash >/dev/null && exec bash || exec sh'")
-                    })
-                }
                 m.addItem(RXMenuItem(title: String(localized: "Copy ID")) { Dialogs.sendPasteboard(str: c.id) })
                 m.popUp(positioning: nil, at: NSPoint(x: 0, y: more.bounds.height + 2), in: more)
             }

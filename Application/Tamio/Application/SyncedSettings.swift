@@ -10,7 +10,6 @@
 
 import MachineStatusView
 import TamioModule
-import TamioTerminal
 import AppKit
 
 @MainActor
@@ -30,16 +29,6 @@ enum SyncedSettings {
                     defaults.set(raw, forKey: AppearancePreference.key)
                     appearance.apply(crossFade: true)
                 }
-            ),
-            SyncedPreference(
-                "sb.moe.tamio.ghosttyConfiguration",
-                read: { TerminalConfigurationSync.value.map { .data($0) } },
-                write: { if case let .data(data) = $0 { TerminalConfigurationSync.adopt(data) } }
-            ),
-            .int(
-                "sb.moe.tamio.terminalFontSize",
-                get: { store.terminalFontSize },
-                set: { if store.terminalFontSize != $0 { store.terminalFontSize = $0 } }
             ),
             .bool(
                 "sb.moe.tamio.openInterfaceAutomatically",

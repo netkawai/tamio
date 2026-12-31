@@ -2,9 +2,9 @@
 //  SettingsViewController.swift
 //  Tamio (macOS)
 //
-//  Pure AppKit Settings page wrapping AppKitGhosttyConfigurationViewController
-//  with native host sections (General, iCloud Sync, Connection, MCP, About),
-//  AppearancePreference, LicenseSheetController, and AgreementSheetController.
+//  Pure AppKit Settings page with native host sections (General, Connection,
+//  MCP, About), AppearancePreference, LicenseSheetController, and
+//  AgreementSheetController.
 //
 
 import AppKit
@@ -12,79 +12,254 @@ import Combine
 import MachineStatusView
 import TamioDesign
 import TamioModule
-import TamioTerminal
 
 @MainActor
-final class SettingsViewController: NSViewController, TamioPageController {
-    private var configVC: AppKitGhosttyConfigurationViewController!
+final class SettingsViewController: NSViewController, TamioPageController, NSTableViewDataSource, NSTableViewDelegate {
+    private struct Section {
+        let id: String
+        let title: String
+        let keywords: String
+        let makeView: @MainActor () -> NSView
+    }
+
+    private let sectionTable = NSTableView()
+    private let categoryScroll = NSScrollView()
+    private let detailScroll = NSScrollView()
+    private let detailStack = NSStackView()
+    private let emptyLabel = NSTextField.rxLabel(String(localized: "No settings match your search."), font: .rxBody, color: .rxInkSecondary, wraps: true)
+    private var sections: [Section] = []
+    private var visibleSections: [Section] = []
     private var searchText = ""
+    private var currentID: String?
+    private var cancellables = Set<AnyCancellable>()
 
     var toolbarSearchConfig: TamioSearchConfig? {
         TamioSearchConfig(placeholder: String(localized: "Search settings"), initialText: searchText) { [weak self] text in
-            self?.searchText = text
-            self?.configVC?.setSearchQuery(text)
+            self?.setSearchQuery(text)
         }
     }
 
     func pageDidBecomeInactive() {
         searchText = ""
-        configVC?.setSearchQuery("")
+        rebuild()
+    }
+
+    private func setSearchQuery(_ query: String) {
+        searchText = query
+        rebuild()
     }
 
     override func loadView() {
-        let root = NSView()
-        self.view = root
-
-        let hostSections: [AppKitConfigHostSection] = [
-            AppKitConfigHostSection(id: "general.appearance", keywords: "appearance dark light mode theme system frosted glass translucent transparent blur wallpaper") {
+        sections = [
+            Section(id: "general.appearance", title: String(localized: "Appearance"), keywords: "appearance dark light mode theme system frosted glass translucent transparent blur wallpaper") {
                 SettingsHostSections.makeAppearance()
             },
-            AppKitConfigHostSection(id: "general.sessions", keywords: "open sessions automatically ask before closing confirmation quit") {
+            Section(id: "general.sessions", title: String(localized: "Sessions"), keywords: "open sessions automatically ask before closing confirmation quit") {
                 SettingsHostSections.makeSessions()
             },
-            AppKitConfigHostSection(id: "general.files", keywords: "files sftp hidden dot files show") {
+            Section(id: "general.files", title: String(localized: "Files"), keywords: "files sftp hidden dot files show") {
                 SettingsHostSections.makeFiles()
             },
-            AppKitConfigHostSection(id: "general.sync", keywords: "icloud sync cloud encrypted passphrase servers identities credentials devices") {
+            Section(id: "general.sync", title: String(localized: "iCloud Sync"), keywords: "icloud sync cloud encrypted passphrase servers identities credentials devices") {
                 CloudSyncSettingsNSView()
             },
-            AppKitConfigHostSection(id: "connection.ssh", keywords: "ssh timeout connect wait host key known hosts fingerprint") {
+            Section(id: "connection.ssh", title: String(localized: "SSH"), keywords: "ssh timeout connect wait host key known hosts fingerprint") {
                 SettingsHostSections.makeSSH()
             },
-            AppKitConfigHostSection(id: "connection.monitor", keywords: "monitor refresh interval status") {
+            Section(id: "connection.monitor", title: String(localized: "Monitor"), keywords: "monitor refresh interval status") {
                 SettingsHostSections.makeMonitor()
             },
-            AppKitConfigHostSection(id: "mcp.server", keywords: "mcp agent ai claude codex server model context protocol") {
+            Section(id: "mcp.server", title: String(localized: "MCP Server"), keywords: "mcp agent ai claude codex server model context protocol") {
                 AgentSettingsBuilder.makeServerSection()
             },
-            AppKitConfigHostSection(id: "mcp.setup", keywords: "mcp agent skill install prompt claude codex command") {
+            Section(id: "mcp.setup", title: String(localized: "MCP Setup"), keywords: "mcp agent skill install prompt claude codex command") {
                 AgentSettingsBuilder.makeSetupSection()
             },
-            AppKitConfigHostSection(id: "mcp.activity", keywords: "mcp agent activity log history") {
+            Section(id: "mcp.activity", title: String(localized: "MCP Activity"), keywords: "mcp agent activity log history") {
                 AgentSettingsBuilder.makeActivitySection()
             },
-            AppKitConfigHostSection(id: "about.tamio", keywords: "version build license source github agreement") {
+            Section(id: "about.tamio", title: String(localized: "About"), keywords: "version build license source github agreement") {
                 SettingsHostSections.makeAbout()
             },
-            AppKitConfigHostSection(id: "about.updates", keywords: "update updates sparkle new version check automatically download") {
+            Section(id: "about.updates", title: String(localized: "Updates"), keywords: "update updates sparkle new version check automatically download") {
                 SettingsHostSections.makeUpdates()
             },
-            AppKitConfigHostSection(id: "about.acknowledgements", keywords: "acknowledgements credits libraries ghostty") {
+            Section(id: "about.acknowledgements", title: String(localized: "Acknowledgements"), keywords: "acknowledgements credits libraries") {
                 SettingsHostSections.makeAcknowledgements()
             },
         ]
 
-        let vc = AppKitGhosttyConfigurationViewController(
-            hostSections: hostSections,
-            navigation: AppRouter.shared.settingsNavigation
-        ) { size in
-            if let size { TamioStore.shared.terminalFontSize = Int(size.rounded()) }
+        let root = NSView()
+        self.view = root
+
+        sectionTable.backgroundColor = .clear
+        sectionTable.headerView = nil
+        sectionTable.style = .plain
+        sectionTable.usesAlternatingRowBackgroundColors = false
+        sectionTable.selectionHighlightStyle = .regular
+        sectionTable.dataSource = self
+        sectionTable.delegate = self
+        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("section"))
+        col.resizingMask = .autoresizingMask
+        sectionTable.addTableColumn(col)
+        sectionTable.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+
+        categoryScroll.documentView = sectionTable
+        categoryScroll.drawsBackground = false
+        categoryScroll.hasVerticalScroller = true
+        categoryScroll.autohidesScrollers = true
+        categoryScroll.borderType = .noBorder
+        categoryScroll.translatesAutoresizingMaskIntoConstraints = false
+
+        let vDivider = RXHairlineView(vertical: true)
+
+        let clip = RXFlippedClipView()
+        clip.drawsBackground = false
+        detailScroll.contentView = clip
+        detailScroll.drawsBackground = false
+        detailScroll.hasVerticalScroller = true
+        detailScroll.autohidesScrollers = true
+        detailScroll.scrollerStyle = .overlay
+        detailScroll.borderType = .noBorder
+        detailScroll.translatesAutoresizingMaskIntoConstraints = false
+
+        let doc = RXFlippedView()
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        detailStack.orientation = .vertical
+        detailStack.alignment = .leading
+        detailStack.spacing = RX.Space.s5
+        detailStack.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(detailStack)
+        detailScroll.documentView = doc
+
+        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+        emptyLabel.isHidden = true
+        root.addSubview(categoryScroll)
+        root.addSubview(vDivider)
+        root.addSubview(detailScroll)
+        root.addSubview(emptyLabel)
+
+        NSLayoutConstraint.activate([
+            categoryScroll.topAnchor.constraint(equalTo: root.topAnchor, constant: 56),
+            categoryScroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: RX.Space.s2),
+            categoryScroll.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -RX.Space.s4),
+            categoryScroll.widthAnchor.constraint(equalToConstant: 204),
+
+            vDivider.topAnchor.constraint(equalTo: root.topAnchor, constant: 52),
+            vDivider.leadingAnchor.constraint(equalTo: categoryScroll.trailingAnchor, constant: RX.Space.s2),
+            vDivider.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+
+            detailScroll.topAnchor.constraint(equalTo: root.topAnchor, constant: 52),
+            detailScroll.leadingAnchor.constraint(equalTo: vDivider.trailingAnchor),
+            detailScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            detailScroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+
+            emptyLabel.centerXAnchor.constraint(equalTo: detailScroll.centerXAnchor),
+            emptyLabel.centerYAnchor.constraint(equalTo: detailScroll.centerYAnchor),
+
+            doc.topAnchor.constraint(equalTo: clip.topAnchor),
+            doc.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
+            doc.trailingAnchor.constraint(equalTo: clip.trailingAnchor),
+            doc.widthAnchor.constraint(equalTo: clip.widthAnchor),
+            detailStack.topAnchor.constraint(equalTo: doc.topAnchor, constant: RX.Space.s3),
+            detailStack.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: RX.Space.s6),
+            detailStack.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -RX.Space.s6),
+            detailStack.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -RX.Space.s6),
+        ])
+
+        AppRouter.shared.settingsNavigation.$selection
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] id in self?.showSection(id) }
+            .store(in: &cancellables)
+        rebuild()
+        showSection(AppRouter.shared.settingsSelection)
+    }
+
+    private func normalizedID(_ id: String) -> String {
+        switch id {
+        case SettingsCategory.general: return "general.appearance"
+        case SettingsCategory.about: return "about.tamio"
+        default: return id
         }
-        addChild(vc)
-        vc.view.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(vc.view)
-        vc.view.rxPinEdges(to: root)
-        configVC = vc
+    }
+
+    private func rebuild() {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        visibleSections = query.isEmpty ? sections : sections.filter {
+            $0.title.lowercased().contains(query) || $0.keywords.lowercased().contains(query)
+        }
+        sectionTable.reloadData()
+        let wanted = normalizedID(currentID ?? AppRouter.shared.settingsSelection)
+        if let index = visibleSections.firstIndex(where: { $0.id == wanted }) {
+            sectionTable.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+            show(visibleSections[index])
+        } else if let first = visibleSections.first {
+            sectionTable.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+            show(first)
+        } else {
+            show(nil)
+        }
+    }
+
+    private func showSection(_ id: String) {
+        let wanted = normalizedID(id)
+        currentID = wanted
+        guard let index = visibleSections.firstIndex(where: { $0.id == wanted }) else {
+            if let first = visibleSections.first {
+                sectionTable.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+                show(first)
+            } else {
+                show(nil)
+            }
+            return
+        }
+        if sectionTable.selectedRow != index {
+            sectionTable.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+        }
+        show(visibleSections[index])
+    }
+
+    private func show(_ section: Section?) {
+        for sub in detailStack.arrangedSubviews {
+            detailStack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+        guard let section else {
+            emptyLabel.isHidden = false
+            return
+        }
+        emptyLabel.isHidden = true
+        let view = section.makeView()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        detailStack.addArrangedSubview(view)
+        view.widthAnchor.constraint(equalTo: detailStack.widthAnchor).isActive = true
+    }
+
+    func numberOfRows(in _: NSTableView) -> Int {
+        visibleSections.count
+    }
+
+    func tableView(_: NSTableView, viewFor _: NSTableColumn?, row: Int) -> NSView? {
+        guard visibleSections.indices.contains(row) else { return nil }
+        let wrap = NSView()
+        let label = NSTextField.rxLabel(visibleSections[row].title, font: .rxBody, color: .rxInk)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        wrap.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: wrap.leadingAnchor, constant: 10),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: wrap.trailingAnchor, constant: -8),
+            label.centerYAnchor.constraint(equalTo: wrap.centerYAnchor),
+        ])
+        return wrap
+    }
+
+    func tableViewSelectionDidChange(_: Notification) {
+        let row = sectionTable.selectedRow
+        guard visibleSections.indices.contains(row) else { return }
+        let section = visibleSections[row]
+        currentID = section.id
+        AppRouter.shared.settingsNavigation.go(section.id)
+        show(section)
     }
 }
 
@@ -179,7 +354,6 @@ private enum SettingsHostSections {
 
         let glassSwitch = makeSwitch(RXGlass.isOn) { on in
             RXGlass.setEnabled(on)
-            TerminalGlass.refresh()
             let raw = UserDefaults.standard.string(forKey: AppearancePreference.key) ?? AppearancePreference.system.rawValue
             (AppearancePreference(rawValue: raw) ?? .system).apply(crossFade: true)
         }
@@ -378,7 +552,6 @@ private enum SettingsHostSections {
             RXFormRowView(title: String(localized: "Contributors"), description: "@mizorewww · @missuo · @Lakr233 · @sarkrui · @delete-cloud · @SukkaW · @thedavidweng · @FahimFBA · @pengpercy · @NyaMisty · @FaiChou", control: NSView()),
             RXFormRowView(title: String(localized: "Based on"), description: "mizorewww/catussh · Lakr233/Rayon", control: NSView()),
             RXFormRowView(title: String(localized: "Originally created by"), description: "Lakr Aream (@Lakr233) with @__oquery, @zlind0, @unixzii, @82flex and @xnth97. This version is not affiliated with or endorsed by them.", control: NSView()),
-            RXFormRowView(title: String(localized: "Terminal"), description: String(localized: "Ghostty, its configuration catalog and app icon presets (MIT, Ghostty contributors)."), control: NSView()),
             RXFormRowView(title: String(localized: "Libraries"), description: "libssh2 · NSRemoteShell · XMLCoder · SymbolPicker · Keychain", control: NSView()),
             RXFormRowView(title: String(localized: "Icons"), description: String(localized: "The sidebar's icons are Lucide's (ISC, Lucide contributors; portions MIT, Cole Bemis, from Feather)."), control: NSView()),
         ])

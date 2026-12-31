@@ -89,7 +89,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     // Mounted page controllers (cached & frozen when inactive for instant <5ms switching)
     private var placeControllers: [Route: NSViewController] = [:]
     private var settingsController: NSViewController?
-    private var terminalControllers: [UUID: NSViewController] = [:]
+
     private var transferControllers: [UUID: NSViewController] = [:]
     private var monitorControllers: [UUID: NSViewController] = [:]
     private var currentActiveController: NSViewController?
@@ -410,14 +410,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             .store(in: &cancellables)
 
         // Clean up closed sessions
-        TerminalManager.shared.$sessionContexts
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] list in
-                let alive = Set(list.map(\.id))
-                self?.prune(&self!.terminalControllers, keeping: alive)
-            }
-            .store(in: &cancellables)
-
         FileTransferManager.shared.$transfers
             .receive(on: DispatchQueue.main)
             .sink { [weak self] list in
@@ -529,7 +521,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private func isPersistent(_ vc: NSViewController) -> Bool {
         if placeControllers.values.contains(where: { $0 === vc }) { return true }
         if vc === settingsController { return true }
-        if terminalControllers.values.contains(where: { $0 === vc }) { return true }
         if transferControllers.values.contains(where: { $0 === vc }) { return true }
         if monitorControllers.values.contains(where: { $0 === vc }) { return true }
         return false
@@ -547,13 +538,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             if let settingsController { return settingsController }
             let vc = PageFactory.makeSettingsController()
             settingsController = vc
-            return vc
-
-        case let .terminal(id):
-            if let existing = terminalControllers[id] { return existing }
-            guard let ctx = TerminalManager.shared.sessionContexts.first(where: { $0.id == id }) else { return nil }
-            let vc = PageFactory.makeTerminalController(context: ctx)
-            terminalControllers[id] = vc
             return vc
 
         case let .transfer(id):

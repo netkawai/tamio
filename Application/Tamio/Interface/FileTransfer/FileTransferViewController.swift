@@ -706,11 +706,6 @@ private final class FileBrowserPaneController: NSViewController, NSTableViewData
             menu.addItem(RXMenuItem(title: String(localized: "Show in Finder")) {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: browser.path)])
             })
-        } else if let machine = browser.machine {
-            menu.addItem(RXMenuItem(title: String(localized: "Open Terminal Here")) {
-                let quoted = "'" + browser.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
-                AppRouter.shared.openTerminal(machine: machine.id, initialCommand: "cd \(quoted)")
-            })
         }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: actionsButton.bounds.height + 2), in: actionsButton)
     }
