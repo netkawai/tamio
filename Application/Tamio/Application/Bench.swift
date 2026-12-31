@@ -144,6 +144,15 @@
             if let pages = ProcessInfo.processInfo.environment["TAMIO_BENCH_PAGESCROLL"] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) { Task { await pageScroll(pages) } }
             }
+            // TAMIO_DEBUG_OPEN_FILES / TAMIO_DEBUG_DOWNLOAD / TAMIO_DEBUG_UPLOAD
+            // drive the real Files page and transfer queue without a click.
+            let debugEnv = ProcessInfo.processInfo.environment
+            if debugEnv["TAMIO_DEBUG_OPEN_FILES"] != nil
+                || debugEnv["TAMIO_DEBUG_DOWNLOAD"] != nil
+                || debugEnv["TAMIO_DEBUG_UPLOAD"] != nil
+            {
+                Task { await debugFiles() }
+            }
             guard let value = ProcessInfo.processInfo.environment["TAMIO_BENCH_FILES"], let count = Int(value) else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { Task { await files(count) } }
         }
@@ -479,6 +488,70 @@
             }
             try? await Task.sleep(nanoseconds: 500_000_000)
             NotificationCenter.default.post(name: .benchFiles, object: nil, userInfo: ["select": 6])
+        }
+
+        /// Debug-only UI automation for the Files page. Environment:
+        /// - TAMIO_DEBUG_OPEN_FILES=<selector> (or TAMIO_DEBUG_SERVER)
+        /// - TAMIO_DEBUG_DOWNLOAD=<remote path> [TAMIO_DEBUG_DOWNLOAD_TO=<dir>]
+        /// - TAMIO_DEBUG_UPLOAD=<local path> [TAMIO_DEBUG_REMOTE_DIR=<remote dir>]
+        /// - TAMIO_DEBUG_DELAY=<seconds before opening, default 2>
+        static func debugFiles() async {
+            let env = ProcessInfo.processInfo.environment
+            let delay = Double(env["TAMIO_DEBUG_DELAY"] ?? "") ?? 2
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            let selector = env["TAMIO_DEBUG_SERVER"] ?? env["TAMIO_DEBUG_OPEN_FILES"]
+            guard let machine = debugMachine(selector) else {
+                NSLog("DEBUG files: no server matches %@", selector ?? "<first>")
+                return
+            }
+            NSLog("DEBUG files: opening %@ (%@)", machine.name, machine.remoteAddress)
+            AppRouter.shared.openFileTransfer(machine: machine.id)
+            let transferDelay = Double(env["TAMIO_DEBUG_TRANSFER_DELAY"] ?? "") ?? 1
+            try? await Task.sleep(nanoseconds: UInt64(transferDelay * 1_000_000_000))
+            if let context = FileTransferManager.shared.transfers.first(where: { $0.machine.id == machine.id }) {
+                for _ in 0 ..< 300 where !context.connected {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                NSLog("DEBUG files: page connected=%@ hint=%@", context.connected ? "yes" : "no", context.currentHint)
+            }
+            if let remote = env["TAMIO_DEBUG_DOWNLOAD"], !remote.isEmpty {
+                let destination = env["TAMIO_DEBUG_DOWNLOAD_TO"] ?? FileManager.default.temporaryDirectory.appendingPathComponent("tamio-debug-download").path
+                try? FileManager.default.createDirectory(atPath: destination, withIntermediateDirectories: true)
+                let job = TransferJob(direction: .download, sources: [remote], from: machine, to: nil, destination: destination, collision: .replace)
+                NSLog("DEBUG files: download %@ -> %@", remote, destination)
+                TransferQueue.shared.enqueue(job)
+                logTransfer(job)
+            }
+            if let local = env["TAMIO_DEBUG_UPLOAD"], !local.isEmpty {
+                let destination = env["TAMIO_DEBUG_REMOTE_DIR"] ?? "/"
+                let job = TransferJob(direction: .upload, sources: [local], from: nil, to: machine, destination: destination, collision: .replace)
+                NSLog("DEBUG files: upload %@ -> %@:%@", local, machine.remoteAddress, destination)
+                TransferQueue.shared.enqueue(job)
+                logTransfer(job)
+            }
+        }
+
+        private static func debugMachine(_ selector: String?) -> RDMachine? {
+            let machines = TamioStore.shared.machineGroup.machines
+            guard !machines.isEmpty else { return nil }
+            guard let selector, !selector.isEmpty,
+                  selector != "1", selector.lowercased() != "first", selector.lowercased() != "open"
+            else { return machines.first }
+            if let index = Int(selector), machines.indices.contains(index) { return machines[index] }
+            return machines.first {
+                $0.remoteAddress == selector
+                    || $0.name.localizedCaseInsensitiveContains(selector)
+                    || $0.id.uuidString.localizedCaseInsensitiveContains(selector)
+            }
+        }
+
+        private static func logTransfer(_ job: TransferJob) {
+            Task { @MainActor in
+                while job.state == .queued || job.state == .running {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                }
+                NSLog("DEBUG files: transfer %@ state=%@ done=%lld total=%lld error=%@", job.title, String(describing: job.state), job.doneBytes, job.totalBytes, job.error ?? "none")
+            }
         }
 
         static func files(_ count: Int) async {

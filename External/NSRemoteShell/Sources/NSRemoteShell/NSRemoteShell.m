@@ -1661,7 +1661,11 @@ static NSData *NSRAgentKeyBlob(NSString *publicKey) {
     }
     [self unsafeReadLastError];
     if (!handler) {
-        [self unsafeFileTransferSetErrorForFile:path pathIsRemote:YES failureReason:@"remote permission denied"];
+        NSString *reason;
+        @synchronized (self) {
+            reason = self.lastError.length > 0 ? self.lastError : @"remote permission denied";
+        }
+        [self unsafeFileTransferSetErrorForFile:path pathIsRemote:YES failureReason:reason];
     }
     return handler;
 }
@@ -1709,7 +1713,11 @@ static NSData *NSRAgentKeyBlob(NSString *publicKey) {
     }
     [self unsafeReadLastError];
     if (!handler) {
-        [self unsafeFileTransferSetErrorForFile:path pathIsRemote:YES failureReason:@"remote permission denied"];
+        NSString *reason;
+        @synchronized (self) {
+            reason = self.lastError.length > 0 ? self.lastError : @"remote permission denied";
+        }
+        [self unsafeFileTransferSetErrorForFile:path pathIsRemote:YES failureReason:reason];
     }
     return handler;
 }
@@ -1835,6 +1843,15 @@ static NSData *NSRAgentKeyBlob(NSString *publicKey) {
     return file;
 }
 
+- (void)unsafeCloseFileTransferHandle:(LIBSSH2_SFTP_HANDLE*)handle {
+    if (!handle) { return; }
+    NSDate *date = [[NSDate alloc] initWithTimeIntervalSinceNow:[self.operationTimeout intValue]];
+    while (libssh2_sftp_close_handle(handle) == LIBSSH2_ERROR_EAGAIN) {
+        if ([date timeIntervalSinceNow] < 0) { break; }
+        usleep(LIBSSH2_CONTINUE_EAGAIN_WAIT);
+    }
+}
+
 - (BOOL)unsafeUploadForFile:(NSString*)atPath
                 toDirectory:(NSString*)toDirectory
                       named:(nullable NSString*)name
@@ -1845,26 +1862,24 @@ static NSData *NSRAgentKeyBlob(NSString *publicKey) {
     NSURL *localFile = [[NSURL alloc] initFileURLWithPath:localPath];
     NSURL *remoteFile = [[NSURL alloc] initFileURLWithPath:toDirectory];
     remoteFile = [remoteFile URLByAppendingPathComponent:name ?: localFile.lastPathComponent];
-    
-//    NSRLog(@"uploading %@ to %@", localFile.path, remoteFile.path);
-    
+
     BOOL isDir = NO;
     BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath:localFile.path isDirectory:&isDir];
     if (!exists) {
         [self unsafeFileTransferSetErrorForFile:localFile.path pathIsRemote:NO failureReason:@"file not found"];
         return NO;
     }
-    
-    if (![self unsafeValidateSession]) { return NO; }
-    LIBSSH2_SESSION *session = self.associatedSession;
-    
     if (isDir) {
         [self unsafeFileTransferSetErrorForFile:localFile.path
                                    pathIsRemote:NO
                                   failureReason:@"this function does not support upload directory"];
         return NO;
     }
-//    NSRLog(@"requesting upload file at %@ to %@", localFile.path, remoteFile.path);
+    if (![self unsafeValidateSessionSFTP]) {
+        [self unsafeFileTransferSetErrorForFile:localFile.path pathIsRemote:NO failureReason:@"connection broken"];
+        return NO;
+    }
+
     FILE *f = fopen([localFile.path UTF8String], "rb");
     if (!f) {
         [self unsafeFileTransferSetErrorForFile:localFile.path pathIsRemote:NO failureReason:@"failed to read"];
@@ -1877,127 +1892,100 @@ static NSData *NSRAgentKeyBlob(NSString *publicKey) {
         [self unsafeFileTransferSetErrorForFile:localFile.path pathIsRemote:NO failureReason:@"failed to read"];
         return NO;
     }
-    LIBSSH2_CHANNEL *channel = NULL;
-    NSDate *date = [[NSDate alloc] initWithTimeIntervalSinceNow:[self.operationTimeout intValue]];
-    while (true) {
-        if ([date timeIntervalSinceNow] < 0) {
-            libssh2_session_set_last_error(session, LIBSSH2_ERROR_TIMEOUT, NULL);
-            break;
-        }
-        LIBSSH2_CHANNEL *channelBuilder = libssh2_scp_send64(session,
-                                                             [remoteFile.path UTF8String],
-                                                             fi.st_mode & 0777,
-                                                             (unsigned long)fi.st_size,
-                                                             0,
-                                                             0);
-        if (channelBuilder) {
-            libssh2_session_set_last_error(session, 0, NULL);
-            channel = channelBuilder;
-            break;
-        }
-        long rc = libssh2_session_last_errno(session);
-        if (rc == LIBSSH2_ERROR_EAGAIN) {
-            usleep(LIBSSH2_CONTINUE_EAGAIN_WAIT);
-            continue;
-        }
-        break;
-    }
-    [self unsafeReadLastError];
-    if (!channel) {
-        [self unsafeFileTransferSetErrorForFile:localFile.path pathIsRemote:NO failureReason:@"remote permission denied"];
+
+    LIBSSH2_SESSION *session = self.associatedSession;
+    LIBSSH2_SFTP *sftp = self.associatedFileTransfer;
+    mode_t mode = fi.st_mode & 0777;
+    if (mode == 0) { mode = 0644; }
+    LIBSSH2_SFTP_HANDLE *handle = [self unsafeFileTransferOpenFileHandlerWithSession:session
+                                                                            withSFTP:sftp
+                                                                            withPath:remoteFile.path
+                                                                            withFlag:(LIBSSH2_FXF_WRITE | LIBSSH2_FXF_CREAT | LIBSSH2_FXF_TRUNC)
+                                                                            withMode:(long)mode];
+    if (!handle) {
+        fclose(f);
         return NO;
     }
-    
+
     NSDate *begin = [[NSDate alloc] init];
     NSDate *previousProgressSent = [[NSDate alloc] initWithTimeIntervalSince1970:0];
-    
-    // 128k per transfer does not belong on the event loop thread stack
     char *buff = (char*)malloc(SFTP_BUFFER_SIZE);
     if (!buff) {
         fclose(f);
-        LIBSSH2_CHANNEL_SHUTDOWN(channel);
+        [self unsafeCloseFileTransferHandle:handle];
         [self unsafeFileTransferSetErrorForFile:localFile.path pathIsRemote:NO failureReason:@"failed to allocate transfer buffer"];
         return NO;
     }
-    size_t read_size;
-    char *ptr;
-    NSUInteger sent_size = 0;
-    NSUInteger total_size = fi.st_size;
+
+    unsigned long long total_size = (unsigned long long)fi.st_size;
+    unsigned long long sent_size = 0;
+    BOOL failed = NO;
     while (sent_size < total_size) {
-        if (continuationBlock && !continuationBlock()) { break; }
-        if (!self.isConnectedFileTransfer) { break; }
-        memset(buff, 0, SFTP_BUFFER_SIZE);
-        read_size = fread(buff, 1, SFTP_BUFFER_SIZE, f);
-        if (read_size <= 0) {
-            break; // done or error
-        }
-        ptr = buff;
-        long long rc = LIBSSH2_ERROR_EAGAIN;
-        date = [[NSDate alloc] initWithTimeIntervalSinceNow:[self.operationTimeout intValue]];
-        while (rc == LIBSSH2_ERROR_EAGAIN || read_size) {
+        if (continuationBlock && !continuationBlock()) { failed = YES; break; }
+        if (!self.isConnectedFileTransfer) { failed = YES; break; }
+        size_t read_size = fread(buff, 1, SFTP_BUFFER_SIZE, f);
+        if (read_size == 0) { failed = YES; break; }
+        char *ptr = buff;
+        size_t remaining = read_size;
+        NSDate *date = [[NSDate alloc] initWithTimeIntervalSinceNow:[self.operationTimeout doubleValue]];
+        while (remaining > 0) {
             if ([date timeIntervalSinceNow] < 0) {
                 libssh2_session_set_last_error(session, LIBSSH2_ERROR_TIMEOUT, NULL);
-                rc = LIBSSH2_ERROR_TIMEOUT;
+                failed = YES;
                 break;
             }
-            rc = libssh2_channel_write(channel, ptr, read_size);
+            ssize_t rc = libssh2_sftp_write(handle, ptr, remaining);
             if (rc == LIBSSH2_ERROR_EAGAIN) {
                 usleep(LIBSSH2_CONTINUE_EAGAIN_WAIT);
                 continue;
-            } else if (rc > 0) {
-                // rc indicates how many bytes were written this time
-                sent_size += rc;
-                ptr += rc;
-                read_size -= rc;
-            } else {
-                // has error
+            }
+            if (rc <= 0) {
+                failed = YES;
                 break;
             }
-        };
-        if (rc < 0 && rc != LIBSSH2_ERROR_EAGAIN) {
-            break;
+            ptr += rc;
+            remaining -= (size_t)rc;
+            sent_size += (unsigned long long)rc;
         }
+        if (failed) { break; }
         if (onProgress && [previousProgressSent timeIntervalSinceNow] < -0.2) {
             previousProgressSent = [[NSDate alloc] init];
             NSTimeInterval interval = [[[NSDate alloc] init] timeIntervalSinceDate:begin];
             double speed = 0;
-            if (interval != 0) {
-                speed = sent_size / interval;
-            }
+            if (interval != 0) { speed = sent_size / interval; }
             NSProgress *progress = [[NSProgress alloc] init];
-            [progress setTotalUnitCount:total_size];
-            [progress setCompletedUnitCount:sent_size];
+            [progress setTotalUnitCount:(int64_t)total_size];
+            [progress setCompletedUnitCount:(int64_t)sent_size];
             dispatch_async(dispatch_get_main_queue(), ^{
-                onProgress(atPath, progress, speed);
+                onProgress(atPath, progress, (long)speed);
             });
         }
-    };
-    free(buff);
-    [self unsafeReadLastError];
-    
-    if (sent_size < total_size) {
-        [self unsafeFileTransferSetErrorForFile:localFile.path
-                                   pathIsRemote:NO
-                                  failureReason:@"transport sent did not write enough data"];
     }
-    
+    free(buff);
     fclose(f);
-    LIBSSH2_CHANNEL_SHUTDOWN(channel);
-//    NSRLog(@"upload %@ to %@ done", localFile.path, remoteFile.path);
+    [self unsafeReadLastError];
+
+    if (failed || sent_size != total_size) {
+        NSString *reason;
+        @synchronized (self) {
+            reason = self.lastError.length > 0 ? self.lastError : @"transport sent did not write enough data";
+        }
+        [self unsafeFileTransferSetErrorForFile:localFile.path pathIsRemote:NO failureReason:reason];
+    }
+
+    [self unsafeCloseFileTransferHandle:handle];
     if (onProgress) {
         NSProgress *progress = [[NSProgress alloc] init];
-        [progress setTotalUnitCount:total_size];
-        [progress setCompletedUnitCount:total_size];
+        [progress setTotalUnitCount:(int64_t)total_size];
+        [progress setCompletedUnitCount:(int64_t)sent_size];
         NSTimeInterval interval = [[[NSDate alloc] init] timeIntervalSinceDate:begin];
         double speed = 0;
-        if (interval != 0) {
-            speed = sent_size / interval;
-        }
+        if (interval != 0) { speed = sent_size / interval; }
         dispatch_async(dispatch_get_main_queue(), ^{
-            onProgress(atPath, progress, speed);
+            onProgress(atPath, progress, (long)speed);
         });
     }
-    return sent_size == total_size;
+    return !failed && sent_size == total_size;
 }
 
 - (BOOL)unsafeUploadRecursiveForFile:(NSString*)atPath
@@ -2238,15 +2226,10 @@ static NSData *NSRAgentKeyBlob(NSString *publicKey) {
                            onProgress:(NSRemoteFileTransferProgressBlock)onProgress
               withContinuationHandler:(BOOL (^)(void))continuationBlock
 {
-    // we are not in charge to fix any stuff related to path
-    // we are called from ourselves
     NSString *atPath = atFullPath;
     NSURL *localFile = [[NSURL alloc] initFileURLWithPath:toFullPath];
-//    NSString *toPath = toFullPath;
     NSURL *remoteFile = [[NSURL alloc] initFileURLWithPath:atFullPath];
-    
-    //    NSRLog(@"%@ to %@", remoteFile.path, localFile.path);
-    
+
     if (![self unsafeValidateSessionSFTP]) {
         [self unsafeFileTransferSetErrorForFile:atFullPath pathIsRemote:YES failureReason:@"broken connection"];
         return NO;
@@ -2259,153 +2242,126 @@ static NSData *NSRAgentKeyBlob(NSString *publicKey) {
                                                                             withFlag:LIBSSH2_FXF_READ
                                                                             withMode:0];
     if (!handle) {
-        [self unsafeFileTransferSetErrorForFile:atFullPath pathIsRemote:YES failureReason:@"broken connection"];
         return NO;
     }
-//    NSRLog(@"downloading file %@ to %@", atPath, toPath);
-    
-    struct stat fi;
-    memset(&fi, 0, sizeof(fi));
-    LIBSSH2_CHANNEL *channel = NULL;
-    NSDate *date = [[NSDate alloc] initWithTimeIntervalSinceNow:[self.operationTimeout intValue]];
+
+    LIBSSH2_SFTP_ATTRIBUTES attributes = { 0 };
+    BOOL statSuccess = NO;
+    NSDate *date = [[NSDate alloc] initWithTimeIntervalSinceNow:[self.operationTimeout doubleValue]];
     while (true) {
         if ([date timeIntervalSinceNow] < 0) {
             libssh2_session_set_last_error(session, LIBSSH2_ERROR_TIMEOUT, NULL);
             break;
         }
-        LIBSSH2_CHANNEL *channelBuilder = libssh2_scp_recv(session, [atPath UTF8String], &fi);
-        if (channelBuilder) {
-            libssh2_session_set_last_error(session, 0, NULL);
-            channel = channelBuilder;
-            break;
-        }
-        long long rc = libssh2_session_last_errno(session);
+        ssize_t rc = libssh2_sftp_fstat(handle, &attributes);
         if (rc == LIBSSH2_ERROR_EAGAIN) {
             usleep(LIBSSH2_CONTINUE_EAGAIN_WAIT);
             continue;
         }
+        if (rc == 0) { statSuccess = YES; }
         break;
     }
-    [self unsafeReadLastError];
-    if (!channel) {
-        libssh2_sftp_close_handle(handle);
-        [self unsafeFileTransferSetErrorForFile:atFullPath pathIsRemote:YES failureReason:@"broken connection"];
+    if (!statSuccess) {
+        [self unsafeReadLastError];
+        NSString *reason;
+        @synchronized (self) {
+            reason = self.lastError.length > 0 ? self.lastError : @"could not read remote file size";
+        }
+        [self unsafeFileTransferSetErrorForFile:atFullPath pathIsRemote:YES failureReason:reason];
+        [self unsafeCloseFileTransferHandle:handle];
         return NO;
     }
-    
-    int f = open([localFile.path UTF8String], O_WRONLY | O_CREAT, 0644);
+
+    BOOL sizeKnown = (attributes.flags & LIBSSH2_SFTP_ATTR_SIZE) != 0;
+    unsigned long long total_size = sizeKnown ? attributes.filesize : 0;
+    int f = open([localFile.path UTF8String], O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (f < 0) {
-        LIBSSH2_CHANNEL_SHUTDOWN(channel);
-        libssh2_sftp_close_handle(handle);
-        [self unsafeFileTransferSetErrorForFile:atFullPath pathIsRemote:YES failureReason:@"broken connection"];
+        [self unsafeFileTransferSetErrorForFile:atFullPath pathIsRemote:YES failureReason:@"could not open local file for writing"];
+        [self unsafeCloseFileTransferHandle:handle];
         return NO;
     }
-    
+
     NSDate *begin = [[NSDate alloc] init];
     NSDate *lastProgress = [[NSDate alloc] initWithTimeIntervalSince1970:0];
-    
-    // do note that the file could be empty
-    // fi.st_size may be zero, the entire loop is going to be skipped
-    long long recv_size = 0;
-    // 128k per transfer does not belong on the event loop thread stack
     char *buff = (char*)malloc(SFTP_BUFFER_SIZE);
     if (!buff) {
         close(f);
-        LIBSSH2_CHANNEL_SHUTDOWN(channel);
-        libssh2_sftp_close_handle(handle);
+        [self unsafeCloseFileTransferHandle:handle];
         [self unsafeFileTransferSetErrorForFile:atFullPath pathIsRemote:YES failureReason:@"failed to allocate transfer buffer"];
         return NO;
     }
-    // a read that stalls on eagain gives up after operationTimeout while
-    // any progress re-arms the deadline, so long transfers are unaffected
-    date = [[NSDate alloc] initWithTimeIntervalSinceNow:[self.operationTimeout intValue]];
-    while (recv_size < fi.st_size) {
-        if (continuationBlock && !continuationBlock()) { break; }
-        if (!self.isConnectedFileTransfer) { break; }
-        long long recv_decision = SFTP_BUFFER_SIZE;
-        memset(buff, 0, SFTP_BUFFER_SIZE);
-        if ((fi.st_size - recv_size) < recv_decision) {
-            // do not write over!
-            // libssh2_channel_read may have dirty data
-            recv_decision = (size_t)(fi.st_size - recv_size);
-        }
-        long long recv_write_size = libssh2_channel_read(channel, buff, recv_decision);
-        if (recv_write_size < 0) {
-            if (recv_write_size == LIBSSH2_ERROR_EAGAIN) {
-                // do not change anything
-                if ([date timeIntervalSinceNow] < 0) {
-                    libssh2_session_set_last_error(session, LIBSSH2_ERROR_TIMEOUT, NULL);
-                    break;
-                }
-                usleep(LIBSSH2_CONTINUE_EAGAIN_WAIT);
-                continue;
-            }
-            // error occurred
-            break;
-        }
-        if (recv_write_size == 0) {
-            // remote sent eof, no more data will arrive
-            break;
-        }
-        if (recv_write_size > 0) {
-            long long f_write_size = write(f, buff, recv_write_size);
-            if (f_write_size < 0) {
-                NSRLog(@"failed to write returns %lld", f_write_size);
+
+    long long recv_size = 0;
+    BOOL failed = NO;
+    date = [[NSDate alloc] initWithTimeIntervalSinceNow:[self.operationTimeout doubleValue]];
+    while (!sizeKnown || recv_size < (long long)total_size) {
+        if (continuationBlock && !continuationBlock()) { failed = YES; break; }
+        if (!self.isConnectedFileTransfer) { failed = YES; break; }
+        ssize_t n = libssh2_sftp_read(handle, buff, SFTP_BUFFER_SIZE);
+        if (n == LIBSSH2_ERROR_EAGAIN) {
+            if ([date timeIntervalSinceNow] < 0) {
+                libssh2_session_set_last_error(session, LIBSSH2_ERROR_TIMEOUT, NULL);
+                failed = YES;
                 break;
             }
-            if (f_write_size < recv_write_size) {
-                NSRLog(@"write call failed to write all buffer, required %lld returns %lld",
-                      f_write_size,
-                      recv_write_size);
-                break;
-            }
-            recv_size += f_write_size;
-            date = [[NSDate alloc] initWithTimeIntervalSinceNow:[self.operationTimeout intValue]];
+            usleep(LIBSSH2_CONTINUE_EAGAIN_WAIT);
+            continue;
         }
+        if (n < 0) { failed = YES; break; }
+        if (n == 0) { break; }
+        ssize_t written = 0;
+        while (written < n) {
+            ssize_t w = write(f, buff + written, (size_t)(n - written));
+            if (w < 0 && errno == EINTR) { continue; }
+            if (w <= 0) { failed = YES; break; }
+            written += w;
+        }
+        if (failed) { break; }
+        recv_size += n;
+        date = [[NSDate alloc] initWithTimeIntervalSinceNow:[self.operationTimeout doubleValue]];
         if (onProgress) {
             NSDate *now = [[NSDate alloc] init];
             if ([now timeIntervalSinceDate:lastProgress] > 0.1) {
                 lastProgress = now;
                 NSTimeInterval interval = [now timeIntervalSinceDate:begin];
                 long long speed = 0;
-                if (interval) {
-                    speed = recv_size / interval;
-                }
+                if (interval) { speed = recv_size / interval; }
                 NSProgress *progress = [[NSProgress alloc] init];
-                [progress setTotalUnitCount:fi.st_size];
-                [progress setCompletedUnitCount:recv_size];
+                [progress setTotalUnitCount:(int64_t)(sizeKnown ? total_size : (unsigned long long)recv_size)];
+                [progress setCompletedUnitCount:(int64_t)recv_size];
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    onProgress(remoteFile.path, progress, speed);
+                    onProgress(remoteFile.path, progress, (long)speed);
                 });
             }
         }
     }
     free(buff);
     [self unsafeReadLastError];
+
+    if (failed || (sizeKnown && recv_size != (long long)total_size)) {
+        NSString *reason;
+        @synchronized (self) {
+            reason = self.lastError.length > 0 ? self.lastError : @"transport receive did not write full data";
+        }
+        [self unsafeFileTransferSetErrorForFile:atFullPath pathIsRemote:YES failureReason:reason];
+    }
+
     if (onProgress) {
+        unsigned long long reportedTotal = sizeKnown ? total_size : (unsigned long long)recv_size;
         NSProgress *progress = [[NSProgress alloc] init];
-        [progress setTotalUnitCount:fi.st_size];
-        [progress setCompletedUnitCount:recv_size];
+        [progress setTotalUnitCount:(int64_t)reportedTotal];
+        [progress setCompletedUnitCount:(int64_t)recv_size];
         NSTimeInterval interval = [[[NSDate alloc] init] timeIntervalSinceDate:begin];
         long long speed = 0;
-        if (interval) {
-            speed = recv_size / interval;
-        }
+        if (interval) { speed = recv_size / interval; }
         dispatch_async(dispatch_get_main_queue(), ^{
-            onProgress(remoteFile.path, progress, speed);
+            onProgress(remoteFile.path, progress, (long)speed);
         });
     }
-    if (recv_size != fi.st_size) {
-        [self unsafeFileTransferSetErrorForFile:atFullPath
-                                   pathIsRemote:YES
-                                  failureReason:@"transport receive did not write full data"];
-    }
-    [self unsafeReadLastError];
-    
+
     close(f);
-    LIBSSH2_CHANNEL_SHUTDOWN(channel);
-    libssh2_sftp_close_handle(handle);
-    return recv_size == fi.st_size;
+    [self unsafeCloseFileTransferHandle:handle];
+    return !failed && (!sizeKnown || recv_size == (long long)total_size);
 }
 
 - (BOOL)unsafeDownloadRecursiveAtPath:(NSString*)atPath
