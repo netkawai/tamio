@@ -696,6 +696,11 @@ private final class FileBrowserPaneController: NSViewController, NSTableViewData
             menu.addItem(RXMenuItem(title: String(localized: "Go to Terminal's Folder")) { browser.open(folder) })
         }
         menu.addItem(RXMenuItem(title: String(localized: "Refresh")) { browser.reload() })
+        if !tableView.selectedRowIndexes.isEmpty {
+            menu.addItem(RXMenuItem(title: String(localized: "Deselect All"), keyEquivalent: "l", modifiers: [.command, .shift]) { [weak self] in
+                self?.tableView.clearSelectionForRestore()
+            })
+        }
         let hiddenItem = RXMenuItem(title: String(localized: "Show Hidden Files")) { [weak self] in
             self?.showsHidden.toggle()
         }
@@ -1043,6 +1048,15 @@ extension FileBrowserPaneController: NSMenuDelegate {
                 }
             })
             menu.addItem(RXMenuItem(title: String(localized: "Refresh")) { browser.reload() })
+            if !tableView.selectedRowIndexes.isEmpty {
+                menu.addItem(.separator())
+                menu.addItem(RXMenuItem(title: String(localized: "Deselect All"), keyEquivalent: "l", modifiers: [.command, .shift]) { [weak self] in
+                    self?.tableView.clearSelectionForRestore()
+                })
+                menu.addItem(RXMenuItem(title: String(localized: "Restore Selection"), keyEquivalent: "s", modifiers: [.command, .shift]) { [weak self] in
+                    self?.tableView.restoreSavedSelection()
+                })
+            }
             return
         }
 
@@ -1057,6 +1071,11 @@ extension FileBrowserPaneController: NSMenuDelegate {
         if let target = peer?.browser {
             menu.addItem(RXMenuItem(title: String(localized: "Copy to \(target.title)")) { [weak self] in
                 self?.copyEntries(targets, to: target, folder: target.path)
+            })
+        }
+        if !tableView.selectedRowIndexes.isEmpty {
+            menu.addItem(RXMenuItem(title: String(localized: "Deselect All"), keyEquivalent: "l", modifiers: [.command, .shift]) { [weak self] in
+                self?.tableView.clearSelectionForRestore()
             })
         }
         menu.addItem(.separator())
@@ -1084,6 +1103,78 @@ extension FileBrowserPaneController: NSMenuDelegate {
 
 private final class FilePaneTableView: NSTableView {
     var onPasteFiles: (([URL]) -> Void)?
+
+    /// The row Space/Insert act on when the selection is empty.
+    private var lastFocusedRow = -1
+    /// WinSCP's Restore Selection (⌘⇧S) remembers what Deselect All removed.
+    private var savedSelection: IndexSet?
+
+    func clearSelectionForRestore() {
+        let current = selectedRowIndexes
+        if !current.isEmpty { savedSelection = current }
+        deselectAll(nil)
+        lastFocusedRow = -1
+    }
+
+    func restoreSavedSelection() {
+        guard let saved = savedSelection, numberOfRows > 0 else { return }
+        let valid = saved.filter { $0 >= 0 && $0 < numberOfRows }
+        guard !valid.isEmpty else { return }
+        selectRowIndexes(IndexSet(valid), byExtendingSelection: false)
+        lastFocusedRow = valid.first ?? -1
+        scrollRowToVisible(lastFocusedRow)
+    }
+
+    private func toggleRow(_ row: Int) {
+        guard row >= 0, row < numberOfRows else { return }
+        var indexes = selectedRowIndexes
+        if indexes.contains(row) { indexes.remove(row) } else { indexes.insert(row) }
+        selectRowIndexes(indexes, byExtendingSelection: false)
+        scrollRowToVisible(row)
+        lastFocusedRow = row
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let row = self.row(at: point)
+        // Explorer-style: a click on the empty area below the files clears the selection.
+        if row < 0 {
+            clearSelectionForRestore()
+            window?.makeFirstResponder(self)
+            return
+        }
+        super.mouseDown(with: event)
+        lastFocusedRow = row
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if flags.isEmpty, event.keyCode == 49 { // Space: select/deselect the focused file
+            let row = selectedRow >= 0 ? selectedRow : lastFocusedRow
+            toggleRow(row)
+            return
+        }
+        if flags.isEmpty, event.keyCode == 114 { // Insert/Help: toggle and move focus down
+            let row = selectedRow >= 0 ? selectedRow : lastFocusedRow
+            toggleRow(row)
+            let next = min(row + 1, numberOfRows - 1)
+            if next >= 0 { lastFocusedRow = next }
+            return
+        }
+        if flags == [.command], event.charactersIgnoringModifiers?.lowercased() == "a" {
+            selectAll(nil)
+            return
+        }
+        if flags == [.command, .shift] {
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "l": clearSelectionForRestore(); return
+            case "s": restoreSavedSelection(); return
+            default: break
+            }
+        }
+        super.keyDown(with: event)
+        if selectedRow >= 0 { lastFocusedRow = selectedRow }
+    }
 
     @objc func paste(_: Any?) {
         let pb = NSPasteboard.general

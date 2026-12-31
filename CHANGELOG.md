@@ -24,6 +24,7 @@ the user. To release, rename that heading to the version and date
 - **Removed the Select multi-select button on iOS and iPadOS.** Home and Servers keep a cleaner navigation bar without batch selection controls on mobile.
 
 ### Fixed
+- **Files panes can deselect files the WinSCP way.** Clicking the empty area below the list clears the selection, ⌘-click toggles a row, Space toggles the focused file, ⌘⇧L deselects all and ⌘⇧S restores the previous selection; the context and Actions menus also offer Deselect All.
 - **Files starts in the remote user's home folder on Windows too.** The home lookup now detects Windows OpenSSH from the server banner and reads `%USERPROFILE%` (converted to the SFTP path `/C:/Users/name`), while macOS and Linux still read `$HOME`. The pane no longer opens at `/` or `C:\` first.
 - **Double-clicking a remote file opens it with its default Mac app.** The file is downloaded to a hidden folder inside the user's temporary directory (macOS-managed, not the home folder) and handed to `NSWorkspace`, so `.mp4` opens in QuickTime, `.txt` in the default text editor and so on. The context menu's Open does the same, and double-clicking again refreshes the temporary copy.
 - **Uploads and downloads now use the SFTP protocol instead of SCP.** The transfer code opened an SFTP file handle but then started an SCP channel, which stalled on Windows OpenSSH paths like `/C:/Users/...` and left the progress at 0 / 0 B. File transfers now read and write through the SFTP handle, report real libssh2 errors, and handle partial writes and cancellation.
