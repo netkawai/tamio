@@ -122,6 +122,9 @@ final class FileTransferViewController: NSViewController, TamioPageController {
                     if let text = note.userInfo?["filter"] as? String {
                         pane.benchFilter(text)
                     }
+                    if let path = note.userInfo?["openRemote"] as? String {
+                        pane.benchOpenRemote(path)
+                    }
                 }
                 .store(in: &cancellables)
         #endif
@@ -194,6 +197,9 @@ private final class FileBrowserPaneController: NSViewController, NSTableViewData
 
     private var browserCancellables = Set<AnyCancellable>()
     private var globalCancellables = Set<AnyCancellable>()
+    /// Remote paths whose temporary download is already in flight, so a
+    /// double-click twice does not queue two copies or open twice.
+    private var openingRemotePaths = Set<String>()
 
     private enum ColID {
         static let name = NSUserInterfaceItemIdentifier("name")
@@ -240,6 +246,24 @@ private final class FileBrowserPaneController: NSViewController, NSTableViewData
             filterField.text = text
             filterText = text
             recomputeAndReload()
+        }
+
+        func benchOpenRemote(_ path: String, attempt: Int = 0) {
+            if let item = entries.first(where: { $0.path == path || $0.name == path }),
+               !item.isDirectory, let machine = browser?.machine
+            {
+                openRemote(item, on: machine)
+                return
+            }
+            if attempt == 0, let browser {
+                let parent = (path as NSString).deletingLastPathComponent
+                if parent != browser.path { browser.open(parent) }
+            }
+            if attempt < 80 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    self?.benchOpenRemote(path, attempt: attempt + 1)
+                }
+            }
         }
     #endif
 
@@ -703,6 +727,54 @@ private final class FileBrowserPaneController: NSViewController, NSTableViewData
             browser.open(item.path)
         } else if isLocal {
             NSWorkspace.shared.open(URL(fileURLWithPath: item.path))
+        } else if let machine = browser.machine {
+            openRemote(item, on: machine)
+        }
+    }
+
+    /// Downloads a remote file to a hidden folder inside the user's temporary
+    /// directory, then hands it to the default app for its extension. macOS
+    /// owns that directory and cleans it up; nothing lands in the user's home.
+    private func openRemote(_ item: FileEntry, on machine: RDMachine) {
+        guard openingRemotePaths.insert(item.path).inserted else { return }
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent(".tamio-open", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            var values = URLResourceValues()
+            values.isHidden = true
+            var hiddenFolder = folder
+            try? hiddenFolder.setResourceValues(values)
+        } catch {
+            openingRemotePaths.remove(item.path)
+            showProblem(String(localized: "Could not prepare a temporary folder: \(error.localizedDescription)"))
+            return
+        }
+        let local = folder.appendingPathComponent(item.name)
+        let job = TransferJob(
+            direction: .download,
+            sources: [item.path],
+            from: machine,
+            to: nil,
+            destination: folder.path,
+            collision: .replace
+        )
+        TransferQueue.shared.enqueue(job)
+        Task { @MainActor [weak self] in
+            while job.state == .queued || job.state == .running {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            self?.openingRemotePaths.remove(item.path)
+            switch job.state {
+            case .done:
+                if !NSWorkspace.shared.open(local) {
+                    self?.showProblem(String(localized: "No application can open \(item.name)."))
+                }
+            case .failed:
+                self?.showProblem(job.error ?? String(localized: "Could not open \(item.name)."))
+            default:
+                break
+            }
         }
     }
 
@@ -984,6 +1056,8 @@ extension FileBrowserPaneController: NSMenuDelegate {
             menu.addItem(RXMenuItem(title: String(localized: "Open")) { browser.open(item.path) })
         } else if isLocal {
             menu.addItem(RXMenuItem(title: String(localized: "Open")) { NSWorkspace.shared.open(URL(fileURLWithPath: item.path)) })
+        } else if let machine = browser.machine {
+            menu.addItem(RXMenuItem(title: String(localized: "Open")) { [weak self] in self?.openRemote(item, on: machine) })
         }
         if let target = peer?.browser {
             menu.addItem(RXMenuItem(title: String(localized: "Copy to \(target.title)")) { [weak self] in

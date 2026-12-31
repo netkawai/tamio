@@ -148,6 +148,7 @@
             // drive the real Files page and transfer queue without a click.
             let debugEnv = ProcessInfo.processInfo.environment
             if debugEnv["TAMIO_DEBUG_OPEN_FILES"] != nil
+                || debugEnv["TAMIO_DEBUG_OPEN_REMOTE"] != nil
                 || debugEnv["TAMIO_DEBUG_DOWNLOAD"] != nil
                 || debugEnv["TAMIO_DEBUG_UPLOAD"] != nil
             {
@@ -513,6 +514,10 @@
                     try? await Task.sleep(nanoseconds: 100_000_000)
                 }
                 NSLog("DEBUG files: page connected=%@ hint=%@", context.connected ? "yes" : "no", context.currentHint)
+            }
+            if let remote = env["TAMIO_DEBUG_OPEN_REMOTE"], !remote.isEmpty {
+                NSLog("DEBUG files: open remote %@", remote)
+                NotificationCenter.default.post(name: .benchFiles, object: nil, userInfo: ["openRemote": remote])
             }
             if let remote = env["TAMIO_DEBUG_DOWNLOAD"], !remote.isEmpty {
                 let destination = env["TAMIO_DEBUG_DOWNLOAD_TO"] ?? NSHomeDirectory()

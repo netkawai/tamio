@@ -460,7 +460,10 @@ static NSString *NSRemoteShellHostKeyTypeName(int type) {
         [self.requestInvokations addObject:block];
     }
     [self.associatedLoop explicitRequestHandle];
-    MakeDispatchSemaphoreWaitWithTimeout(sem);
+    dispatch_time_t timeout = dispatch_time(DISPATCH_TIME_NOW, SFTP_INIT_WAIT_TIMEOUT * NSEC_PER_SEC);
+    if (dispatch_semaphore_wait(sem, timeout)) {
+        NSRLog(@"dispatch semaphore wait timeout for %d second waiting for SFTP subsystem", SFTP_INIT_WAIT_TIMEOUT);
+    }
 }
 - (void)requestDisconnectFileTransferAndWait {
     if (self.destroyed) return;
