@@ -24,6 +24,8 @@ the user. To release, rename that heading to the version and date
 - **Removed the Select multi-select button on iOS and iPadOS.** Home and Servers keep a cleaner navigation bar without batch selection controls on mobile.
 
 ### Fixed
+- **Clicking a Home server card opens the Files page immediately.** The page appears with its connecting state while the SSH/SFTP handshake runs instead of leaving you on Home waiting for the server to answer.
+- **Clicking below the last file clears the selection even when the table ends above the scroll view's bottom.** A background click recognizer on the scroll view's clip view now catches the empty area under short lists as well as clicks inside the table.
 - **Tamio no longer connects to servers at launch.** The app opens on Home with cards showing "Click to connect."; clicking a server card starts its live-status connection (and opening Files/Monitor connects as before). Background live-status sessions are only started for servers the user has activated.
 - **Rename is available from the Actions menu and F2 in both panes.** Selecting one file or folder and choosing Actions › Rename… (or pressing F2, or using the context menu) renames it on this Mac or on the remote server, with the same prompt for both.
 - **Files panes can deselect files the WinSCP way.** Clicking the empty area below the list clears the selection, ⌘-click toggles a row, Space toggles the focused file, ⌘⇧L deselects all and ⌘⇧S restores the previous selection; the context and Actions menus also offer Deselect All.

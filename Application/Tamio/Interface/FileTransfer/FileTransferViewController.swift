@@ -480,6 +480,18 @@ private final class FileBrowserPaneController: NSViewController, NSTableViewData
         scrollView.autohidesScrollers = true
         scrollView.scrollerStyle = .overlay
         scrollView.borderType = .noBorder
+        // With a short list the table view can end above the clip view's
+        // bottom; catch clicks in that leftover area too.
+        let backgroundClick = NSClickGestureRecognizer(target: self, action: #selector(clearSelectionFromBackgroundClick(_:)))
+        backgroundClick.delaysPrimaryMouseButtonEvents = false
+        backgroundClick.delegate = self
+        scrollView.contentView.addGestureRecognizer(backgroundClick)
+    }
+
+    @objc private func clearSelectionFromBackgroundClick(_ gesture: NSClickGestureRecognizer) {
+        let point = gesture.location(in: tableView)
+        guard tableView.row(at: point) < 0 else { return }
+        tableView.clearSelectionForRestore()
     }
 
     private func buildProblemBanner() {
@@ -1053,6 +1065,13 @@ private final class FileBrowserPaneController: NSViewController, NSTableViewData
             return true
         }
         return false
+    }
+}
+
+extension FileBrowserPaneController: NSGestureRecognizerDelegate {
+    func gestureRecognizerShouldBegin(_ gesture: NSGestureRecognizer) -> Bool {
+        let point = gesture.location(in: tableView)
+        return tableView.row(at: point) < 0
     }
 }
 

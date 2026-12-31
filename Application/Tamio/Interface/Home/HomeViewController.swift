@@ -307,9 +307,14 @@ final class HomeViewController: NSViewController, TamioPageController, NSCollect
         } else {
             selectedMachineIDs = [id]
             selectionAnchorID = id
+            // A plain click opens the server at once: the Files page appears
+            // and shows its connecting state while the SSH/SFTP handshake runs.
+            AppRouter.shared.openFileTransfer(machine: id)
         }
-        for selected in selectedMachineIDs {
-            LiveStatusCenter.shared.activate(selected)
+        if modifiers.contains(.command) || modifiers.contains(.shift) {
+            for selected in selectedMachineIDs {
+                LiveStatusCenter.shared.activate(selected)
+            }
         }
         syncSelectionUI()
     }
