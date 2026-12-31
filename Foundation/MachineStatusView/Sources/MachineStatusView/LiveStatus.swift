@@ -26,6 +26,9 @@ public final class LiveStatusCenter: ObservableObject {
         }
     }
 
+    /// Servers the user has clicked on. Nothing connects at launch: a server
+    /// starts following only when the user asks for it.
+    @Published public private(set) var activated: Set<RDMachine.ID> = []
     /// What each session was started from, to restart it when the server's
     /// address, user or credentials change.
     private var startedFrom: [RDMachine.ID: Fingerprint] = [:]
@@ -92,6 +95,14 @@ public final class LiveStatusCenter: ObservableObject {
     /// background one.
     public func session(for machine: RDMachine.ID) -> MonitorSession? {
         MonitorCenter.shared.session(for: machine) ?? sessions[machine]
+    }
+
+    /// Starts following a server because the user clicked its card. Safe to
+    /// call repeatedly; a server with no credentials is ignored.
+    public func activate(_ machine: RDMachine.ID) {
+        guard Self.canFollow(TamioStore.shared.machineGroup[machine]) else { return }
+        guard activated.insert(machine).inserted else { return }
+        sync()
     }
 
     /// Starts temporary background sessions for `machineIDs` when the main
@@ -168,11 +179,12 @@ public final class LiveStatusCenter: ObservableObject {
         leasedUntil = leasedUntil.filter { $0.value > now }
         let store = TamioStore.shared
         let allFollowable = store.machineGroup.machines.filter(Self.canFollow)
+        let active = allFollowable.filter { activated.contains($0.id) }
         let wanted: [RDMachine]
         if windowVisible, isEnabled {
-            wanted = allFollowable
+            wanted = active
         } else if isEnabled, !leasedUntil.isEmpty {
-            wanted = allFollowable.filter { leasedUntil[$0.id] != nil }
+            wanted = allFollowable.filter { leasedUntil[$0.id] != nil || activated.contains($0.id) }
         } else {
             wanted = []
         }

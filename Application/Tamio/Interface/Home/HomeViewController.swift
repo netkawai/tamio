@@ -308,6 +308,9 @@ final class HomeViewController: NSViewController, TamioPageController, NSCollect
             selectedMachineIDs = [id]
             selectionAnchorID = id
         }
+        for selected in selectedMachineIDs {
+            LiveStatusCenter.shared.activate(selected)
+        }
         syncSelectionUI()
     }
 
@@ -522,6 +525,7 @@ private final class StatusCardContentView: RXCardView {
     var onEdit: (() -> Void)?
 
     // Header
+    private var canFollow = false
     private let dotView = NSView()
     private let flagLabel = NSTextField.rxLabel("", font: .systemFont(ofSize: 15))
     private let nameLabel = RXRedactableLabel("", font: .systemFont(ofSize: 13, weight: .bold), color: .rxInk, lineBreak: .byTruncatingTail)
@@ -581,6 +585,7 @@ private final class StatusCardContentView: RXCardView {
     required init?(coder _: NSCoder) { fatalError() }
 
     func configureHeader(machine: RDMachine, redacted: Bool) {
+        canFollow = LiveStatusCenter.canFollow(machine)
         if let flag = machine.countryFlag {
             flagLabel.stringValue = flag
             flagLabel.isHidden = false
@@ -607,10 +612,14 @@ private final class StatusCardContentView: RXCardView {
             statusIcon.image = RXIcon.nsImage("key", pointSize: 13)
             statusIcon.contentTintColor = .rxInkSecondary
             let enabled = LiveStatusCenter.shared.isEnabled
-            statusText.stringValue = enabled
-                ? String(localized: "Add a password or key to see live status.")
-                : String(localized: "Live status is off in Settings.")
-            editButton.isHidden = !enabled
+            if !enabled {
+                statusText.stringValue = String(localized: "Live status is off in Settings.")
+            } else if canFollow {
+                statusText.stringValue = String(localized: "Click to connect.")
+            } else {
+                statusText.stringValue = String(localized: "Add a password or key to see live status.")
+            }
+            editButton.isHidden = !enabled || canFollow
             needsLayout = true
             return
         }
